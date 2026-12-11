@@ -1,6 +1,6 @@
-# AI 翻译器 · 阶段一原型
+# AI 翻译器
 
-这是 GPUI 的桌面能力验证程序。左栏可编辑多行原文，右栏是可选取、可复制的只读样稿。“生成样稿”把当前原文显示在右栏，原文为空时使用内置样稿。全部操作在本机运行。
+默认启动 GPUI 桌面原型。左栏可编辑多行原文，右栏是可选取、可复制的只读样稿。“生成样稿”把当前原文显示在右栏，原文为空时使用内置样稿。第二阶段的配置、提示词和流式请求通过无界面的命令与本地模拟服务验证。桌面翻译流程在第三阶段接入。
 
 ## 构建和运行
 
@@ -50,12 +50,48 @@ gdbus introspect --session --dest org.freedesktop.portal.Desktop \
   --object-path /org/freedesktop/portal/desktop | grep 'GlobalShortcuts'
 ```
 
+## 阶段二验收
+
+```sh
+cargo test --locked --test phase2
+cargo run --locked -- --check-config
+```
+
+测试使用本机回环地址和测试密钥，覆盖配置修复、密钥读写、模板替换、两种请求体、SSE 分片、逐行和普通 JSON、错误回退、截断和取消。`--check-config` 只读配置目录，报告恢复的字段和当前模型的密钥状态。可在命令末尾指定测试目录。
+
+### 配置与服务商
+
+Windows 使用 `%LOCALAPPDATA%\AITranslator`，macOS 使用 `~/Library/Application Support/AITranslator`，Linux 使用 `~/.aitranslator`。配置文件为 `settings.json`。缺失字段采用默认值，快捷键的显式 `null` 表示“无”。读到损坏的 JSON 时先使用默认值。显式保存前保留原始损坏文件。出厂配置包含目标语言与附加要求映射，服务商和模型列表为空。
+
+可把以下示例保存到单独目录的 `settings.json`，然后运行 `--check-config` 检查读取结果。示例网址用于说明格式。
+
+```json
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "example",
+      "name": "示例服务商",
+      "base_url": "https://example.test/v1",
+      "protocol": "chat_completions",
+      "models": [{"id": "example-model", "name": "model-name", "alias": "模型别名"}]
+    }
+  ]
+}
+```
+
+- `base_url` 可填写到 `/v1` 等基址，或填写完整的 `/responses` 或 `/chat/completions` 端点。接口与完整端点必须匹配。使用 HTTPS，本机回环服务可用 HTTP。请求拒绝带用户信息、查询参数或片段的网址，以及 HTTP 重定向。
+- `protocol` 支持 `responses` 和 `chat_completions`。默认优化方案为 `generic`，默认不增加厂商专用字段。选择厂商策略并显式启用 `optimize` 时，才应用适配参数。仅在 HTTP 400 或 422 明确拒绝该参数时回退一次。
+- API Key 放在使用 XChaCha20-Poly1305 加密的 `apikey.enc`，本地随机加密材料放在同目录的 `apikey.key`。两个文件应受当前用户目录的权限保护。复制整个配置目录会包含两者，不适合用于分享或提交。
+- 模板校验要求 `{{target_language}}`、`{{addition}}` 和 `{{input}}` 各一次。两对翻译标签依次出现，第二对包住 `{{input}}`。校验只分析模板，替换值按原文插入。
+- 传输默认连接超时 10 秒，等待首段与读取空闲各 60 秒，总上限 300 秒。调用方通过取消令牌停止请求，可保留此前收到的片段。服务明确截断或缺少完成信号时，译文标为未完成。
+
 ## 用 Git 迁移
 
 在原仓库运行以下命令，把 ZIP 带到目标系统。解压目录可直接运行 `cargo run --locked`。
 
 ```sh
-git archive --format=zip --prefix=ai-translator/ -o ai-translator-phase1.zip HEAD
+git archive --format=zip --prefix=ai-translator/ -o ai-translator-phase2.zip HEAD
 ```
 
 归档包含源码、锁文件、工具链版本和本说明。原始设计和回应文档保留在原工作区。

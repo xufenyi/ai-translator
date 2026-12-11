@@ -3,3 +3,9 @@
 /target/
 /ai-translator-*.zip
 /ai-translator-*.tar.gz
+/apikey.enc
+/apikey.key
+/apikey.lock
+/settings.json
+/settings.lock
+/settings.corrupt-*.json
