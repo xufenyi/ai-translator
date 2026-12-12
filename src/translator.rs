@@ -395,6 +395,21 @@ impl TranslatorWindow {
                             assert!(!source.is_composing());
                         });
                         assert_eq!(this.source.read(cx).value().as_ref(), "Hello, mock!");
+
+                        this.clear(window, cx);
+                        assert!(!this.workflow.can_start());
+                        let auto_submit =
+                            std::mem::replace(&mut this.settings.general.auto_submit, false);
+                        this.suggestion = Some("Hello, mock!".into());
+                        this.accept_clipboard(window, cx);
+                        assert_eq!(this.source.read(cx).value().as_ref(), "Hello, mock!");
+                        assert!(this.suggestion.is_none());
+                        assert!(
+                            this.workflow.can_start(),
+                            "taking a clipboard suggestion should enable translation"
+                        );
+                        assert!(this.workflow.countdown.is_none());
+                        this.settings.general.auto_submit = auto_submit;
                     })
                     .expect("translation view");
                 window.dispatch_keystroke(submit.clone(), cx);
@@ -467,10 +482,8 @@ impl TranslatorWindow {
                                 this.menu_opened(MenuKind::Addition, true, cx);
                                 this.menu_opened(MenuKind::Addition, false, cx);
                                 assert!(this.workflow.countdown.is_none());
-                                this.source.update(cx, |source, cx| {
-                                    source.set_value("Automatic, mock!", window, cx)
-                                });
-                                this.input_changed(window, cx);
+                                this.suggestion = Some("Automatic, mock!".into());
+                                this.accept_clipboard(window, cx);
                                 assert!(this.workflow.countdown.is_some());
                                 configured = true;
                             }
@@ -632,7 +645,8 @@ impl TranslatorWindow {
                 input.set_value(text, window, cx);
                 input.focus(window, cx);
             });
-            cx.notify();
+            // set_value does not emit InputEvent::Change.
+            self.input_changed(window, cx);
         }
     }
 }
