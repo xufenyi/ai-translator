@@ -1,4 +1,5 @@
 mod flow;
+mod presentation;
 mod settings_window;
 mod view;
 
@@ -11,8 +12,8 @@ use ai_translator::{
     translation::{Timeouts, TranslationClient},
 };
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, EntityInputHandler, Keystroke, Task, Window,
-    WindowHandle,
+    AppContext, ClipboardItem, Context, Entity, EntityInputHandler, Focusable, Keystroke, Task,
+    Window, WindowHandle,
 };
 use gpui_component::{
     Root,
@@ -77,6 +78,8 @@ pub(crate) struct Probe {
     hovering_translate: bool,
     composing: bool,
     hidden: bool,
+    presentation: presentation::Presentation,
+    timings: presentation::Timings,
 }
 
 impl Probe {
@@ -140,6 +143,11 @@ impl Probe {
             } else if window.is_window_active() {
                 this.hidden = false;
             }
+        })
+        .detach();
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.refresh_fonts(cx);
+            this.refresh_material(window, cx);
         })
         .detach();
         cx.subscribe_in(
@@ -219,7 +227,14 @@ impl Probe {
             hovering_translate: false,
             composing: false,
             hidden: false,
+            presentation: presentation::Presentation::default(),
+            timings: presentation::Timings {
+                enabled: smoke_test || flow_test,
+                ..Default::default()
+            },
         };
+        view.refresh_fonts(cx);
+        view.refresh_material(window, cx);
         view.check_availability();
         view.register_shortcut(cx);
         if view.settings.general.watch_clipboard
@@ -281,7 +296,7 @@ impl Probe {
                 .timer(Duration::from_millis(150))
                 .await;
             let finished = cx.update(|window, cx| {
-                let result = entity.update(cx, |this, cx| {
+                entity.update(cx, |this, cx| {
                     this.command(Command::Show, window, cx);
                     assert_eq!(this.source.read(cx).value().as_ref(), "中文\n第二行 😀");
                     assert_eq!(this.output.read(cx).value().as_ref(), "中文\n第二行 😀");
@@ -307,14 +322,48 @@ impl Probe {
                         }
                         println!("Desktop smoke test passed: {}", this.desktop.status());
                     }
-                });
-                if result.is_ok() {
-                    println!("GPUI smoke test passed: window, multiline text, hide and restore");
-                    cx.quit();
-                }
-                result
+                })
             });
             assert!(matches!(finished, Ok(Ok(()))), "GPUI window was not reused");
+            cx.background_executor()
+                .timer(Duration::from_millis(130))
+                .await;
+            cx.update(|window, cx| {
+                if window.is_window_active() && window.is_visible() {
+                    let focus = entity
+                        .update(cx, |this, cx| this.source.focus_handle(cx))
+                        .expect("source focus");
+                    assert!(focus.is_focused(window), "source is focused after recall");
+                    window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+                    assert!(!focus.is_focused(window), "Tab reaches the next control");
+                    window.dispatch_keystroke(Keystroke::parse("shift-tab").unwrap(), cx);
+                    assert!(
+                        focus.is_focused(window),
+                        "Shift+Tab returns to the source editor"
+                    );
+                }
+                window.resize(gpui::size(gpui::px(640.), gpui::px(410.)));
+            })
+            .expect("resize smoke test window");
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            cx.update(|window, cx| {
+                let checked = entity.update(cx, |this, cx| {
+                    if this.timings.show_requested.is_some() {
+                        println!("recall-to-input-ready unavailable with current activation state");
+                    }
+                    assert_eq!(this.source.read(cx).value().as_ref(), "中文\n第二行 😀");
+                    assert_eq!(this.output.read(cx).value().as_ref(), "中文\n第二行 😀");
+                    assert!(window.viewport_size().width >= gpui::px(300.));
+                    println!(
+                        "GPUI smoke test passed: window, multiline text, resize, hide and restore"
+                    );
+                    this.command(Command::Quit, window, cx);
+                });
+                assert!(checked.is_ok(), "verify resized smoke test window");
+            })
+            .expect("smoke test window");
         })
         .detach();
     }
@@ -452,12 +501,7 @@ impl Probe {
 
     fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
-            Command::Show => {
-                self.hidden = false;
-                cx.activate(true);
-                desktop::show(window);
-                self.source.update(cx, |input, cx| input.focus(window, cx));
-            }
+            Command::Show => self.show_window(window, cx),
             Command::ToggleTop => {
                 let pinned = !self.pinned;
                 if let Err(error) = desktop::set_top(window, pinned) {
@@ -494,6 +538,7 @@ impl Probe {
 
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hidden = true;
+        self.timings.show_requested = None;
         self.cancel_countdown();
         self.suggestion = None;
         desktop::hide(window, self.desktop.has_restore_shortcut());

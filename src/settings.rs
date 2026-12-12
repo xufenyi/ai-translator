@@ -1,6 +1,8 @@
+mod appearance;
 mod edit;
 mod recovery;
 
+pub use appearance::{Appearance, FontChoice, Material};
 pub use edit::{EditError, KeyEdit};
 
 use std::{
@@ -26,6 +28,8 @@ const NO_ADDITION: &str = "none";
 pub struct Settings {
     version: u64,
     pub general: GeneralSettings,
+    #[serde(default)]
+    pub appearance: Appearance,
     pub providers: Vec<Provider>,
     pub prompt_template: String,
     pub target_languages: Vec<Mapping>,
@@ -129,6 +133,7 @@ impl Default for Settings {
                 countdown_seconds: 5,
                 shortcuts: Shortcuts::default(),
             },
+            appearance: Appearance::default(),
             providers: vec![],
             prompt_template: DEFAULT_TEMPLATE.into(),
             target_languages: vec![
@@ -259,6 +264,9 @@ impl Settings {
 
     pub fn validate(&self) -> Result<(), SettingsError> {
         check_version(self.version)?;
+        if !self.appearance.valid() {
+            return Err(SettingsError::InvalidField("appearance"));
+        }
         if self.general.idle_seconds < 1 || self.general.countdown_seconds < 3 {
             return Err(SettingsError::InvalidField("general timers"));
         }

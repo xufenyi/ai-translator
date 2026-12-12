@@ -1,6 +1,75 @@
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+pub(crate) fn supports_acrylic(window: &Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_handle(window).is_ok() && windows_allows_translucency()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        appkit_window(window).is_ok()
+            && !objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .accessibilityDisplayShouldReduceTransparency()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = window;
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_allows_translucency() -> bool {
+    use windows::{
+        Win32::{
+            Foundation::ERROR_SUCCESS,
+            Graphics::Dwm::DwmIsCompositionEnabled,
+            System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+            UI::{
+                Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+                WindowsAndMessaging::{
+                    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+                },
+            },
+        },
+        core::w,
+    };
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let mut transparency: u32 = 1;
+    let mut bytes = size_of::<u32>() as u32;
+    // The system calls write only to correctly sized local values.
+    unsafe {
+        if !DwmIsCompositionEnabled().is_ok_and(|value| value.as_bool()) {
+            return false;
+        }
+        if SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            Some((&mut contrast as *mut HIGHCONTRASTW).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+        .is_ok()
+            && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
+        {
+            return false;
+        }
+        let result = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut transparency as *mut u32).cast()),
+            Some(&mut bytes),
+        );
+        result != ERROR_SUCCESS || transparency != 0
+    }
+}
+
 pub(crate) fn supports_top(window: &Window) -> bool {
     !matches!(
         HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()),
@@ -170,7 +239,7 @@ pub(crate) fn clipboard_version() -> Option<u64> {
 }
 
 #[cfg(target_os = "windows")]
-fn win32_handle(window: &Window) -> Result<windows::Win32::Foundation::HWND, String> {
+pub(super) fn win32_handle(window: &Window) -> Result<windows::Win32::Foundation::HWND, String> {
     let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
     match handle.as_raw() {
         RawWindowHandle::Win32(handle) => {
@@ -181,7 +250,7 @@ fn win32_handle(window: &Window) -> Result<windows::Win32::Foundation::HWND, Str
 }
 
 #[cfg(target_os = "macos")]
-fn appkit_window(window: &Window) -> Result<*mut objc2::runtime::AnyObject, String> {
+pub(super) fn appkit_window(window: &Window) -> Result<*mut objc2::runtime::AnyObject, String> {
     let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         return Err("没有 AppKit 窗口句柄".into());

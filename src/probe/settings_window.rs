@@ -111,6 +111,10 @@ impl Probe {
             }
         };
         let previous = std::mem::replace(&mut self.settings, loaded.settings);
+        if previous.appearance != self.settings.appearance {
+            self.refresh_fonts(cx);
+            self.refresh_material(window, cx);
+        }
         self.config_notice =
             (!loaded.notices.is_empty()).then(|| "部分配置已恢复，请检查设置".into());
         if previous.general.shortcuts != self.settings.general.shortcuts {

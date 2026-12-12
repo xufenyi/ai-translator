@@ -136,6 +136,8 @@ fn manages_settings_from_the_desktop() {
         Some("ctrl-shift-y")
     );
     assert_eq!(settings.general.idle_seconds, 3);
+    assert_eq!(settings.appearance.original.size, Some(20));
+    assert_eq!(settings.appearance.translation.size, Some(23));
     assert!(!settings.general.diagnostics);
     assert!(!settings.general.launch_at_login);
     assert_eq!(settings.selected_model().unwrap().0.name, "已改名");

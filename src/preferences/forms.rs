@@ -3,9 +3,9 @@ use ai_translator::{
     settings::{KeyEdit, Mapping, Model, Optimization, Protocol, Provider, Settings},
     translation::endpoint::resolve,
 };
-use gpui::{AppContext, Context, Entity, Window, div, prelude::*, px};
+use gpui::{AppContext, Context, Entity, Role, Window, div, prelude::*, px};
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable, StyledExt,
+    ActiveTheme, Disableable, FocusTrapElement, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputState, Textarea, TextareaState},
@@ -437,6 +437,8 @@ impl Preferences {
             .child(
                 div()
                     .id("settings-modal-content")
+                    .role(Role::Dialog)
+                    .aria_label(title)
                     .max_h_full()
                     .overflow_y_scroll()
                     .w(px(490.))
@@ -478,7 +480,8 @@ impl Preferences {
                                             })),
                                     ),
                             ),
-                    ),
+                    )
+                    .focus_trap("preferences-editor", &self.modal_focus),
             )
     }
 

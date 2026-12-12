@@ -120,6 +120,7 @@ impl Probe {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let measured_at = self.timings.enabled.then(Instant::now);
         if self.source.read(cx).is_composing() || self.open_menu.is_some() {
             return;
         }
@@ -140,6 +141,8 @@ impl Probe {
         let Some((id, cancellation)) = self.workflow.start() else {
             return;
         };
+        self.timings.translation_requested = measured_at;
+        self.timings.received_text = false;
         self.cancel_countdown();
         let source = self.source.read(cx).value();
         let Some((runtime, client)) = &self.client else {
@@ -179,6 +182,7 @@ impl Probe {
                     entity.update(cx, |this, cx| match response {
                         Response::Delta(text) => {
                             if this.workflow.append(id, &text) {
+                                this.timings.received_text = true;
                                 cx.notify();
                             }
                             true

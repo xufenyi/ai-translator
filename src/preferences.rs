@@ -1,3 +1,4 @@
+mod appearance;
 mod forms;
 mod pages;
 mod smoke;
@@ -8,8 +9,8 @@ use ai_translator::{
 };
 use async_channel::Sender;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InputPreference, Render, Subscription, Window, div,
-    prelude::*, px,
+    AppContext, Context, Entity, FocusHandle, InputPreference, Render, Role, Subscription, Window,
+    div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Sizable,
@@ -38,6 +39,7 @@ pub(crate) struct Preferences {
     commands: Sender<Command>,
     capabilities: Entity<Capabilities>,
     focus: FocusHandle,
+    modal_focus: FocusHandle,
     confirm_focus: FocusHandle,
     _record_keys: Subscription,
     page: Page,
@@ -46,6 +48,7 @@ pub(crate) struct Preferences {
     idle: Entity<InputState>,
     countdown: Entity<InputState>,
     prompt: Entity<TextareaState>,
+    typography: appearance::Typography,
     provider: Option<String>,
     model: Option<String>,
     target_mapping: Option<String>,
@@ -74,6 +77,7 @@ impl Preferences {
         let prompt = cx.new(|cx| {
             TextareaState::new(window, cx).default_value(settings.prompt_template.clone())
         });
+        let typography = appearance::Typography::new(&settings.appearance, window, cx);
         cx.observe_in(&capabilities, window, |_, _, _, cx| cx.notify())
             .detach();
         let entity = cx.weak_entity();
@@ -113,6 +117,7 @@ impl Preferences {
             commands,
             capabilities,
             focus: cx.focus_handle(),
+            modal_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle().tab_stop(true),
             _record_keys: record_keys,
             page: Page::General,
@@ -121,6 +126,7 @@ impl Preferences {
             idle,
             countdown,
             prompt,
+            typography,
             provider: None,
             model: None,
             target_mapping: None,
@@ -301,13 +307,33 @@ impl Render for Preferences {
                     }),
             )
             .when(self.editor.is_none(), |view| {
-                view.child(div().min_h(px(34.)).px_5().py_2().text_sm().when_some(
-                    self.status.clone(),
-                    |view, (failed, message)| {
-                        view.text_color(if failed { error } else { muted })
-                            .child(message)
-                    },
-                ))
+                view.child(
+                    div()
+                        .min_h(px(34.))
+                        .px_5()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().id("preferences-status").text_sm().flex_1().when_some(
+                            self.status.clone(),
+                            |view, (failed, message)| {
+                                view.role(if failed { Role::Alert } else { Role::Status })
+                                    .text_color(if failed { error } else { muted })
+                                    .child(message)
+                            },
+                        ))
+                        .child(
+                            Button::new("quit-app")
+                                .ghost()
+                                .small()
+                                .label("退出应用")
+                                .accessibility_label("退出 AI 翻译器")
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    let _ = this.commands.try_send(Command::Quit);
+                                })),
+                        ),
+                )
             })
             .when(self.editor.is_some(), |view| {
                 view.child(self.editor_overlay(cx))

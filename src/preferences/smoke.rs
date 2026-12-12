@@ -19,6 +19,17 @@ impl Preferences {
             cx.update(|window, cx| {
                 entity
                     .update(cx, |view, cx| {
+                        view.typography
+                            .original
+                            .size
+                            .update(cx, |input, cx| input.set_value("20", window, cx));
+                        view.typography
+                            .translation
+                            .size
+                            .update(cx, |input, cx| input.set_value("23", window, cx));
+                        view.save_typography(cx);
+                        assert_eq!(view.settings.appearance.original.size, Some(20));
+                        assert_eq!(view.settings.appearance.translation.size, Some(23));
                         view.idle
                             .update(cx, |input, cx| input.set_value("0", window, cx));
                         view.save_timers(cx);

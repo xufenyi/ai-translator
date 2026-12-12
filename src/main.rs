@@ -1,3 +1,6 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod appearance;
 mod desktop;
 mod preferences;
 mod probe;
@@ -7,7 +10,7 @@ mod workflow;
 use ai_translator::settings::{Settings, SettingsStore};
 
 use gpui::{
-    App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowDecorations, WindowOptions,
+    App, AppContext as _, KeyBinding, Styled, WindowBounds, WindowDecorations, WindowOptions,
     actions, px, size,
 };
 use gpui_component::Root;
@@ -29,6 +32,16 @@ const KEY_CONTEXT: &str = "Translator";
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(all(windows, not(debug_assertions)))]
+    if !args.is_empty() {
+        use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // A terminal launch can display diagnostics while an ordinary launch stays graphical.
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    if args.first().is_some_and(|arg| arg == "--version") {
+        println!("ai-translator {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if let Some(command @ ("--check-config" | "--upgrade-config" | "--check-connection")) =
         args.first().and_then(|arg| arg.to_str())
     {
@@ -50,7 +63,14 @@ fn main() {
         .find(|pair| pair[0] == "--settings-smoke-test")
         .map(|pair| &pair[1]);
     let settings_test = settings_directory.is_some();
-    let store = if let Some(directory) = flow_directory.or(settings_directory) {
+    let alternate_directory = args
+        .windows(2)
+        .find(|pair| pair[0] == "--config-dir")
+        .map(|pair| &pair[1]);
+    let store = if let Some(directory) = flow_directory
+        .or(settings_directory)
+        .or(alternate_directory)
+    {
         Ok(SettingsStore::new(directory))
     } else {
         SettingsStore::for_current_user()
@@ -71,6 +91,7 @@ fn main() {
     }
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
+        shortcuts::bind_editor_navigation(cx);
         if !shortcuts::rebind(&settings.general.shortcuts, cx) {
             notice = Some("已忽略无效或重复的主窗口快捷键".into());
         }
@@ -84,11 +105,11 @@ fn main() {
         ]);
         let show_at_startup =
             settings.general.show_at_startup || smoke_test || flow_test || settings_test;
-        let bounds = Bounds::centered(None, size(px(1000.), px(440.)), cx);
+        let bounds = desktop::initial_bounds(size(px(1000.), px(520.)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(820.), px(380.))),
+                window_min_size: Some(size(px(620.), px(380.))),
                 window_decorations: Some(WindowDecorations::Client),
                 titlebar: None,
                 is_minimizable: false,
@@ -114,7 +135,7 @@ fn main() {
                         },
                     )
                 });
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
             },
         );
         cx.spawn(async move |cx| {

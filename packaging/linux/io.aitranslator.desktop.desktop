@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AI Translator
+Name[zh_CN]=AI 翻译器
+Exec=ai-translator
+Icon=io.aitranslator.desktop
+Categories=Utility;Languages;
+Terminal=false

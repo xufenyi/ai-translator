@@ -14,6 +14,14 @@ pub(super) fn read(document: &Object) -> Result<LoadedSettings, SettingsError> {
     if let Some(general) = object_field(document, "general", &mut notices) {
         result.general = read_general(general, result.general, &mut notices);
     }
+    if let Some(appearance) = object_field(document, "appearance", &mut notices) {
+        result.appearance = Appearance {
+            material: field(appearance, "material", Material::default(), &mut notices),
+            interface: read_font(appearance, "interface", &mut notices),
+            original: read_font(appearance, "original", &mut notices),
+            translation: read_font(appearance, "translation", &mut notices),
+        };
+    }
     let template: String = field(
         document,
         "prompt_template",
@@ -118,6 +126,29 @@ fn field<T: DeserializeOwned>(
         notices.push(RecoveryNotice::InvalidField(key));
         default
     })
+}
+
+fn read_font(
+    appearance: &Object,
+    key: &'static str,
+    notices: &mut Vec<RecoveryNotice>,
+) -> FontChoice {
+    let Some(font) = object_field(appearance, key, notices) else {
+        return FontChoice::default();
+    };
+    let mut choice = FontChoice {
+        family: field(font, "family", None, notices),
+        size: field(font, "size", None, notices),
+    };
+    if !choice.valid_family() {
+        notices.push(RecoveryNotice::InvalidField("font family"));
+        choice.family = None;
+    }
+    if !choice.valid_size() {
+        notices.push(RecoveryNotice::InvalidField("font size"));
+        choice.size = None;
+    }
+    choice
 }
 
 fn object_field<'a>(

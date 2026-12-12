@@ -65,6 +65,14 @@ gdbus introspect --session --dest org.freedesktop.portal.Desktop \
 cargo test --locked --test phase4 -- --ignored --nocapture
 ```
 
+## 外观、字体和导航
+
+在“通用设置”的“外观与字体”可切换亚克力和实色，并分别选择界面、原文和译文的字体和字号。原文和译文默认跟随界面。迁移到字体尚未安装的系统时，应用用默认字体显示，配置保留原字体名。系统关闭透明效果或使用高对比度时，窗口采用实色。Linux 当前采用实色，Wayland 的窗口位置由合成器管理。
+
+主窗口从托盘或快捷键呼出后将焦点放回原文。可用 Tab 和 Shift+Tab 切换焦点，用 Enter 或空格操作聚焦按钮。普通 Enter 在原文框内换行。需要结束后台进程时，可从托盘或设置窗口选择“退出应用”。
+
+把自己的正方形 PNG 保存为 `assets/icon.png` 即可替换图标。重新构建后，托盘和发布包会使用这个文件。
+
 ## 配置与请求检查
 
 ```sh
@@ -108,7 +116,34 @@ Windows 使用 `%LOCALAPPDATA%\AITranslator`，macOS 使用 `~/Library/Applicati
 在原仓库运行以下命令，把 ZIP 带到目标系统。解压目录可直接运行 `cargo run --locked`。
 
 ```sh
-git archive --format=zip --prefix=ai-translator/ -o ai-translator-phase4.zip HEAD
+git archive --format=zip --prefix=ai-translator/ -o ai-translator-phase5.zip HEAD
 ```
 
 归档包含源码、锁文件、工具链版本和本说明。原始设计和回应文档保留在原工作区。
+
+## 构建发布包
+
+在对应操作系统上运行构建脚本。默认输出到 `target/packages`，可执行文件以仓库中 `Cargo.toml` 的版本为准。
+
+| 平台 | 构建方式 | 包 |
+| --- | --- | --- |
+| Windows | 安装 WiX 6 后运行 `pwsh -File packaging/package-windows.ps1` | 当前用户 MSI，默认安装到 `%LOCALAPPDATA%\Programs\AITranslator` |
+| Ubuntu 或 Debian | `sh packaging/package-linux.sh` | 当前架构 DEB，最低 glibc 版本由构建产物确定 |
+| macOS | `sh packaging/package-macos.sh` | 当前架构 DMG，包含使用本机临时签名的应用 |
+
+Windows 构建脚本调用 WiX 生成 MSI。可双击安装包，或用 `msiexec /i 包名.msi` 安装。 [WiX 构建命令](https://docs.firegiant.com/wix/tools/wixexe/)、[Windows Installer 命令](https://learn.microsoft.com/en-us/windows/desktop/msi/standard-installer-command-line-options)
+
+Windows 可执行文件使用 Visual C++ v14 运行库。 [Microsoft 运行库下载](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
+
+## 发布验收
+
+- 拖动窗口边缘和角落，在最小尺寸、默认尺寸及高 DPI 下检查两栏滚动、操作按钮和下拉菜单。移动到另一显示器再收起呼出，拔掉显示器后重新呼出，确认标题区仍可操作。
+- 用原生中文输入法完成组词、候选选择、取消及换行。用屏幕阅读器或系统无障碍检查工具确认原文、译文、翻译、复制、下拉选项和错误提示可识别。
+- 从安装包启动应用，检查托盘和图标。切换亚克力与实色，验证设置在重启后生效。最后检查隐藏恢复、退出和登录自启。
+
+下面的命令使用测试输入记录从呼出到原文可编辑的渲染时刻，以及从提交到首段译文进入渲染流程的用时。翻译测试连接本机模拟服务。
+
+```sh
+cargo run --release --locked -- --smoke-test
+cargo test --release --locked --test phase3_desktop -- --ignored --nocapture
+```

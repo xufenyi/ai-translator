@@ -177,3 +177,21 @@ pub(crate) fn rebind(shortcuts: &Shortcuts, cx: &mut App) -> bool {
     cx.bind_keys(bindings);
     valid
 }
+
+pub(crate) fn bind_editor_navigation(cx: &mut App) {
+    let mut bindings = Vec::new();
+    for scope in ["Translator > Input", "TranslatorPreferences > Input"] {
+        let context = Rc::new(KeyBindingContextPredicate::parse(scope).expect("editor context"));
+        // The text component binds Tab to indentation. Use the root actions for
+        // these plain-language editors so an open dialog still traps focus.
+        for (keys, name) in [("tab", "root::Tab"), ("shift-tab", "root::TabPrev")] {
+            let action = cx
+                .build_action(name, None)
+                .expect("GPUI root navigation action");
+            let binding = KeyBinding::load(keys, action, Some(context.clone()), false, None, cx)
+                .expect("editor navigation keystroke");
+            bindings.push(binding);
+        }
+    }
+    cx.bind_keys(bindings);
+}

@@ -1,0 +1,30 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AI 翻译器" Manufacturer="AI Translator" Language="2052" Codepage="936"
+           Version="$(var.Version)" Scope="perUser"
+           UpgradeCode="{FC36943F-455C-4AC6-BA17-A99FA2A59A0B}">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="系统中已安装较新版本。" />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="INSTALLFOLDER">
+      <RegistrySearch Id="PreviousInstallPath" Root="HKCU" Key="Software\AITranslator"
+                      Name="InstallPath" Type="raw" />
+    </Property>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="AITranslator">
+          <Component Id="Program" Guid="{643A4E29-1B2A-4A20-8A10-C6CAF2BCB8AD}">
+            <File Id="TranslatorExe" Source="$(var.Binary)" />
+            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="AI 翻译器"
+                      Target="[#TranslatorExe]" WorkingDirectory="INSTALLFOLDER" />
+            <RegistryValue Root="HKCU" Key="Software\AITranslator" Name="InstallPath"
+                           Value="[INSTALLFOLDER]" Type="string" KeyPath="yes" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Main" Title="AI 翻译器">
+      <ComponentRef Id="Program" />
+    </Feature>
+  </Package>
+</Wix>

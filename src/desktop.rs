@@ -1,4 +1,5 @@
 mod clipboard;
+mod placement;
 #[cfg(target_os = "linux")]
 mod portal;
 mod window;
@@ -17,7 +18,8 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
 };
 
-pub(crate) use window::{hide, set_top, show, start_drag, supports_top};
+pub(crate) use placement::{initial_bounds, recover_window_position};
+pub(crate) use window::{hide, set_top, show, start_drag, supports_acrylic, supports_top};
 
 #[derive(Clone)]
 pub(crate) enum Command {
@@ -43,6 +45,7 @@ pub(crate) struct Capabilities {
     pub(crate) tray: String,
     pub(crate) pin: bool,
     pub(crate) clipboard: bool,
+    pub(crate) acrylic: bool,
 }
 
 pub(crate) struct Desktop {
@@ -57,6 +60,7 @@ pub(crate) struct Desktop {
     commands: Sender<Command>,
     smoke_test: bool,
     pin_supported: bool,
+    acrylic_supported: bool,
     clipboard: clipboard::Monitor,
     #[cfg(target_os = "linux")]
     portal: Option<portal::Handle>,
@@ -101,6 +105,7 @@ impl Desktop {
             commands,
             smoke_test,
             pin_supported,
+            acrylic_supported: supports_acrylic(window),
             clipboard: clipboard::Monitor::new(backend),
             #[cfg(target_os = "linux")]
             portal: None,
@@ -208,7 +213,12 @@ impl Desktop {
             tray: format!("{} · {}", self.backend, self.tray_status),
             pin: self.pin_supported,
             clipboard: self.clipboard.supported(),
+            acrylic: self.acrylic_supported,
         }
+    }
+
+    pub(crate) fn refresh_material(&mut self, window: &Window) {
+        self.acrylic_supported = supports_acrylic(window);
     }
 
     pub(crate) fn report_invalid_shortcut(&mut self) {
@@ -311,28 +321,18 @@ fn build_tray(
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_tooltip("AI 翻译器");
-    let icon = probe_icon()?;
-    #[cfg(target_os = "macos")]
-    let builder = builder.with_icon_templated(icon);
-    #[cfg(not(target_os = "macos"))]
-    let builder = builder.with_icon(icon);
+    let builder = builder.with_icon(app_icon()?);
     Ok(builder.build()?)
 }
 
-fn probe_icon() -> Result<Icon, tray_icon::BadIcon> {
-    let mut rgba = Vec::with_capacity(24 * 24 * 4);
-    for y in 0..24 {
-        for x in 0..24 {
-            let dot = (17..21).contains(&x) && (15..19).contains(&y);
-            let mark = ((4..19).contains(&x) && (5..8).contains(&y))
-                || ((10..13).contains(&x) && (5..19).contains(&y));
-            let color = if dot || mark {
-                [17, 128, 104, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-            rgba.extend_from_slice(&color);
-        }
-    }
-    Icon::from_rgba(rgba, 24, 24)
+fn app_icon() -> Result<Icon, Box<dyn std::error::Error>> {
+    let source = image::load_from_memory_with_format(
+        include_bytes!("../assets/icon.png"),
+        image::ImageFormat::Png,
+    )?;
+    let image = source
+        .resize(32, 32, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    Ok(Icon::from_rgba(image.into_raw(), width, height)?)
 }

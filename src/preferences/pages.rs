@@ -40,6 +40,7 @@ impl Preferences {
             .flex()
             .flex_col()
             .gap_5()
+            .child(self.appearance_section(cx))
             .child(
                 div()
                     .flex()
@@ -318,7 +319,6 @@ impl Preferences {
     pub(super) fn models_page(&self, cx: &Context<Self>) -> impl IntoElement {
         let provider = self.selected_provider();
         let theme = cx.theme();
-        let selected = theme.secondary;
         let border = theme.border;
         let muted = theme.muted_foreground;
         let selected_provider_id = self.provider.clone();
@@ -330,88 +330,223 @@ impl Preferences {
                     provider: provider.id.clone(),
                     name: name.clone(),
                 });
-        div().flex().gap_4()
+        div()
+            .flex()
+            .gap_4()
             .child(
-                div().flex().flex_1().min_w_0().flex_col().gap_3()
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_col()
+                    .gap_3()
                     .child(section("服务商"))
                     .child(
-                        div().id("providers-list").h(px(350.)).overflow_y_scroll().border_1().border_color(border).rounded_md().p_2()
-                            .when(self.settings.providers.is_empty(), |list| list.child(div().text_sm().text_color(muted).child("尚未添加服务商")))
+                        div()
+                            .id("providers-list")
+                            .h(px(350.))
+                            .overflow_y_scroll()
+                            .border_1()
+                            .border_color(border)
+                            .rounded_md()
+                            .p_2()
+                            .when(self.settings.providers.is_empty(), |list| {
+                                list.child(
+                                    div().text_sm().text_color(muted).child("尚未添加服务商"),
+                                )
+                            })
                             .children(self.settings.providers.iter().map(|provider| {
                                 let id = provider.id.clone();
                                 let menu_id = id.clone();
                                 let entity = cx.weak_entity();
-                                div().id(gpui::SharedString::from(format!("provider-{id}"))).p_2().rounded_md().cursor_pointer()
-                                    .child(div().truncate().child(provider.name.clone()))
-                                    .when(self.provider.as_ref() == Some(&provider.id), |row| row.bg(selected))
-                                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                        if this.provider.as_ref() != Some(&id) {
-                                            this.provider = Some(id.clone());
-                                            this.model = None;
-                                            this.repair_lists();
-                                        }
-                                        if event.click_count() == 2 {
-                                            this.provider_form(Some(id.clone()), window, cx);
-                                        }
-                                        cx.notify();
-                                    }))
+                                Button::new(gpui::SharedString::from(format!("provider-{id}")))
+                                    .w_full()
+                                    .justify_start()
+                                    .ghost()
+                                    .label(provider.name.clone())
+                                    .when(self.provider.as_ref() == Some(&provider.id), |row| {
+                                        row.secondary()
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this, event: &gpui::ClickEvent, window, cx| {
+                                            if this.provider.as_ref() != Some(&id) {
+                                                this.provider = Some(id.clone());
+                                                this.model = None;
+                                                this.repair_lists();
+                                            }
+                                            if event.click_count() == 2 {
+                                                this.provider_form(Some(id.clone()), window, cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))
                                     .context_menu(move |menu, _, _| {
                                         let delete = entity.clone();
                                         let edit = entity.clone();
                                         let delete_id = menu_id.clone();
                                         let edit_id = menu_id.clone();
-                                        menu.item(PopupMenuItem::new("编辑").on_click(move |_, window, cx| {
-                                            let _ = edit.update(cx, |view, cx| view.provider_form(Some(edit_id.clone()), window, cx));
-                                        }))
-                                        .item(PopupMenuItem::new("删除").danger().on_click(move |_, window, cx| {
-                                            let _ = delete.update(cx, |view, cx| view.request_delete(Delete::Provider(delete_id.clone()), window, cx));
-                                        }))
+                                        menu.item(PopupMenuItem::new("编辑").on_click(
+                                            move |_, window, cx| {
+                                                let _ = edit.update(cx, |view, cx| {
+                                                    view.provider_form(
+                                                        Some(edit_id.clone()),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                        .item(
+                                            PopupMenuItem::new("删除").danger().on_click(
+                                                move |_, window, cx| {
+                                                    let _ = delete.update(cx, |view, cx| {
+                                                        view.request_delete(
+                                                            Delete::Provider(delete_id.clone()),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                },
+                                            ),
+                                        )
                                     })
                             })),
                     )
-                    .child(div().flex().gap_2()
-                        .child(Button::new("add-provider").label("添加").small().primary()
-                            .on_click(cx.listener(|this, _, window, cx| this.provider_form(None, window, cx))))
-                        .child(Button::new("edit-provider").label("编辑").small().disabled(provider.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| this.provider_form(selected_provider_id.clone(), window, cx))))
-                        .child(Button::new("delete-provider").label("删除").small().disabled(provider.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(id) = this.provider.clone() {
-                                    this.request_delete(Delete::Provider(id), window, cx);
-                                }
-                            })))),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("add-provider")
+                                    .label("添加")
+                                    .small()
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.provider_form(None, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("edit-provider")
+                                    .label("编辑")
+                                    .small()
+                                    .disabled(provider.is_none())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.provider_form(selected_provider_id.clone(), window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("delete-provider")
+                                    .label("删除")
+                                    .small()
+                                    .disabled(provider.is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(id) = this.provider.clone() {
+                                            this.request_delete(Delete::Provider(id), window, cx);
+                                        }
+                                    })),
+                            ),
+                    ),
             )
             .child(
-                div().flex().flex_1().min_w_0().flex_col().gap_3()
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_col()
+                    .gap_3()
                     .child(section("模型"))
                     .child(
-                        div().id("models-list").h(px(350.)).overflow_y_scroll().border_1().border_color(border).rounded_md().p_2()
-                            .when(provider.is_none(), |list| list.child(div().text_sm().text_color(muted).child("请选择服务商")))
-                            .when(provider.is_some_and(|item| item.models.is_empty()), |list| list.child(div().text_sm().text_color(muted).child("当前服务商没有模型")))
-                            .children(provider.into_iter().flat_map(|provider| &provider.models).map(|model| {
-                                let name = model.name.clone();
-                                div().id(gpui::SharedString::from(format!("model-{name}"))).p_2().rounded_md().cursor_pointer()
-                                    .child(div().truncate().child(model.display_name().to_owned()))
-                                    .when(model.alias.is_some(), |view| view.child(div().text_xs().text_color(muted).truncate().child(name.clone())))
-                                    .when(self.model.as_ref() == Some(&name), |row| row.bg(selected))
-                                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                        this.model = Some(name.clone());
-                                        if event.click_count() == 2 {
-                                            this.model_form(Some(name.clone()), window, cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                            })),
+                        div()
+                            .id("models-list")
+                            .h(px(350.))
+                            .overflow_y_scroll()
+                            .border_1()
+                            .border_color(border)
+                            .rounded_md()
+                            .p_2()
+                            .when(provider.is_none(), |list| {
+                                list.child(div().text_sm().text_color(muted).child("请选择服务商"))
+                            })
+                            .when(
+                                provider.is_some_and(|item| item.models.is_empty()),
+                                |list| {
+                                    list.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child("当前服务商没有模型"),
+                                    )
+                                },
+                            )
+                            .children(
+                                provider
+                                    .into_iter()
+                                    .flat_map(|provider| &provider.models)
+                                    .map(|model| {
+                                        let name = model.name.clone();
+                                        Button::new(gpui::SharedString::from(format!(
+                                            "model-{name}"
+                                        )))
+                                        .w_full()
+                                        .justify_start()
+                                        .ghost()
+                                        .label(model.display_name().to_owned())
+                                        .tooltip(name.clone())
+                                        .accessibility_label(format!(
+                                            "{}，{}",
+                                            model.display_name(),
+                                            name
+                                        ))
+                                        .when(self.model.as_ref() == Some(&name), |row| {
+                                            row.secondary()
+                                        })
+                                        .on_click(cx.listener(
+                                            move |this, event: &gpui::ClickEvent, window, cx| {
+                                                this.model = Some(name.clone());
+                                                if event.click_count() == 2 {
+                                                    this.model_form(Some(name.clone()), window, cx);
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))
+                                    }),
+                            ),
                     )
-                    .child(div().flex().gap_2()
-                        .child(Button::new("add-model").label("添加").small().primary().disabled(provider.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| this.model_form(None, window, cx))))
-                        .child(Button::new("edit-model").label("编辑").small().disabled(self.model.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| this.model_form(selected_model_name.clone(), window, cx))))
-                        .child(Button::new("delete-model").label("删除").small().disabled(delete_model.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(item) = &delete_model { this.request_delete(item.clone(), window, cx); }
-                            })))),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("add-model")
+                                    .label("添加")
+                                    .small()
+                                    .primary()
+                                    .disabled(provider.is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.model_form(None, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("edit-model")
+                                    .label("编辑")
+                                    .small()
+                                    .disabled(self.model.is_none())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.model_form(selected_model_name.clone(), window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("delete-model")
+                                    .label("删除")
+                                    .small()
+                                    .disabled(delete_model.is_none())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(item) = &delete_model {
+                                            this.request_delete(item.clone(), window, cx);
+                                        }
+                                    })),
+                            ),
+                    ),
             )
     }
 
@@ -505,34 +640,31 @@ impl Preferences {
                             .p_1()
                             .children(items.iter().map(|item| {
                                 let id = item.id.clone();
-                                div()
-                                    .id(gpui::SharedString::from(format!("{}-{id}", kind.label())))
-                                    .p_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .child(div().truncate().child(item.name.clone()))
-                                    .when(Some(&id) == selected, |row| row.bg(theme.secondary))
-                                    .on_click(cx.listener(
-                                        move |this, event: &gpui::ClickEvent, window, cx| {
-                                            match kind {
-                                                MappingKind::Target => {
-                                                    this.target_mapping = Some(id.clone())
-                                                }
-                                                MappingKind::Addition => {
-                                                    this.addition_mapping = Some(id.clone())
-                                                }
+                                Button::new(gpui::SharedString::from(format!(
+                                    "{}-{id}",
+                                    kind.label()
+                                )))
+                                .w_full()
+                                .justify_start()
+                                .ghost()
+                                .label(item.name.clone())
+                                .when(Some(&id) == selected, |row| row.secondary())
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        match kind {
+                                            MappingKind::Target => {
+                                                this.target_mapping = Some(id.clone())
                                             }
-                                            if event.click_count() == 2 {
-                                                this.mapping_form(
-                                                    kind,
-                                                    Some(id.clone()),
-                                                    window,
-                                                    cx,
-                                                );
+                                            MappingKind::Addition => {
+                                                this.addition_mapping = Some(id.clone())
                                             }
-                                            cx.notify();
-                                        },
-                                    ))
+                                        }
+                                        if event.click_count() == 2 {
+                                            this.mapping_form(kind, Some(id.clone()), window, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
                             })),
                     )
                     .child(

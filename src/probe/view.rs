@@ -1,21 +1,16 @@
+mod layout;
+
 use std::time::Instant;
 
-use gpui::{
-    Anchor, Context, MouseButton, PathBuilder, Render, Window, canvas, div, point, prelude::*, px,
-};
+use gpui::{Anchor, Context, Keystroke, PathBuilder, canvas, div, point, prelude::*, px};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::Textarea,
     menu::{DropdownMenu, PopupMenuItem},
     spinner::Spinner,
 };
 
-use crate::{
-    CopyResult, HideWindow, KEY_CONTEXT, OpenSettings, StopTranslation, Translate, desktop,
-};
-
-use super::{MenuKind, Probe, Tone};
+use super::{MenuKind, Probe};
 
 struct Choice {
     label: String,
@@ -82,10 +77,11 @@ impl Probe {
             .find(|item| item.selected)
             .map(|item| item.label.as_str())
             .unwrap_or("未配置");
-        let short_title: String = title.chars().take(24).collect();
+        let limit = if kind == MenuKind::Model { 17 } else { 14 };
+        let short_title: String = title.chars().take(limit).collect();
         let trigger = format!(
             "{label}  {short_title}{}  ▾",
-            if title.chars().count() > 24 {
+            if title.chars().count() > limit {
                 "…"
             } else {
                 ""
@@ -95,7 +91,8 @@ impl Probe {
         let menu = Button::new(id)
             .small()
             .label(trigger)
-            .tooltip(title.to_owned())
+            .accessibility_label(format!("{label}，{title}"))
+            .tooltip(format!("{label} · {title}"))
             .disabled(items.is_empty())
             .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
                 items.iter().fold(menu, |menu, item| {
@@ -132,6 +129,18 @@ impl Probe {
         } else {
             "翻译"
         };
+        let keys = if active.is_some() {
+            self.settings.general.shortcuts.stop.as_deref()
+        } else {
+            self.settings.general.shortcuts.translate.as_deref()
+        };
+        let os = cx.platform_info().os;
+        let description = keys
+            .and_then(|keys| Keystroke::parse_with_os(keys, os).ok())
+            .map_or_else(
+                || tooltip.to_owned(),
+                |key| format!("{tooltip} · {}", key.display(os)),
+            );
         div()
             .id("translate-control")
             .relative()
@@ -181,7 +190,7 @@ impl Probe {
                     .rounded_full()
                     .disabled(!enabled)
                     .accessibility_label(tooltip)
-                    .tooltip(tooltip)
+                    .tooltip(description)
                     .when(active.is_some() && !self.hovering_translate, |button| {
                         button.child(Spinner::new().small().color(theme.primary_foreground))
                     })
@@ -198,309 +207,6 @@ impl Probe {
                             this.submit(None, window, cx);
                         }
                     })),
-            )
-    }
-}
-
-impl Render for Probe {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (background, foreground, border) = (theme.background, theme.foreground, theme.border);
-        let notice = self
-            .notice
-            .as_ref()
-            .map(|message| (self.tone, message))
-            .or_else(|| {
-                self.unavailable
-                    .as_ref()
-                    .map(|message| (Tone::Warning, message))
-            })
-            .or_else(|| {
-                self.config_notice
-                    .as_ref()
-                    .map(|message| (Tone::Warning, message))
-            });
-        let editor_height = (window.viewport_size().height - px(103.)).max(px(190.));
-        let source_empty = self.source.read(cx).value().trim().is_empty();
-        let controls = self.translate_button(cx);
-        div()
-            .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &HideWindow, window, cx| {
-                if this.open_menu.is_some() || this.composing || this.source.read(cx).is_composing()
-                {
-                    cx.propagate();
-                } else {
-                    this.hide(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Translate, window, cx| this.submit(None, window, cx)))
-            .on_action(cx.listener(|this, _: &StopTranslation, window, cx| this.stop(window, cx)))
-            .on_action(cx.listener(|this, _: &CopyResult, _, cx| this.copy_result(cx)))
-            .on_action(
-                cx.listener(|this, _: &OpenSettings, window, cx| this.open_preferences(window, cx)),
-            )
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(background)
-            .text_color(foreground)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .h(px(48.))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        Button::new("hide")
-                            .label("×")
-                            .tooltip("隐藏主窗口")
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                desktop::start_drag(window)
-                            })
-                            .child("源语言自动检测"),
-                    )
-                    .child(self.dropdown(MenuKind::Target, cx))
-                    .when(
-                        !self.capabilities.read(cx).clipboard
-                            || !self.settings.general.watch_clipboard,
-                        |view| {
-                            view.child(
-                                Button::new("clipboard")
-                                    .label("剪贴板")
-                                    .small()
-                                    .tooltip("读取剪贴板并预览")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_countdown();
-                                        this.read_clipboard(cx);
-                                    })),
-                            )
-                        },
-                    )
-                    .child(Button::new("settings").label("设置").small().on_click(
-                        cx.listener(|this, _, window, cx| this.open_preferences(window, cx)),
-                    ))
-                    .child(
-                        Button::new("pin")
-                            .label(if self.pinned { "已置顶" } else { "置顶" })
-                            .small()
-                            .disabled(!desktop::supports_top(window))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.command(desktop::Command::ToggleTop, window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_2()
-                    .px_4()
-                    .pt_3()
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                Textarea::new(&self.source)
-                                    .h(editor_height)
-                                    .aria_label("原文"),
-                            )
-                            .when_some(self.suggestion.as_ref(), |this, text| {
-                                let preview: String = text
-                                    .split_whitespace()
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                                    .chars()
-                                    .take(45)
-                                    .collect();
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .left_2()
-                                        .right_5()
-                                        .bottom_2()
-                                        .bg(background)
-                                        .border_1()
-                                        .border_color(border)
-                                        .rounded_md()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .p_1()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_sm()
-                                                        .pl_2()
-                                                        .child(preview),
-                                                )
-                                                .child(
-                                                    Button::new("accept-clipboard")
-                                                        .label("取用")
-                                                        .small()
-                                                        .tooltip("将剪贴板内容填入原文")
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.accept_clipboard(window, cx)
-                                                            },
-                                                        )),
-                                                )
-                                                .child(
-                                                    Button::new("discard-clipboard")
-                                                        .label("×")
-                                                        .small()
-                                                        .accessibility_label("关闭剪贴板建议")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.suggestion = None;
-                                                            cx.notify();
-                                                        })),
-                                                ),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(div().w(px(1.)).bg(border))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .when_else(
-                                self.workflow.streaming(),
-                                |view| {
-                                    view.child(
-                                        div()
-                                            .id("streaming-translation")
-                                            .h(editor_height)
-                                            .overflow_y_scroll()
-                                            .px_3()
-                                            .py_2()
-                                            .child(self.workflow.result().to_owned()),
-                                    )
-                                },
-                                |view| {
-                                    view.child(
-                                        Textarea::new(&self.output)
-                                            .h(editor_height)
-                                            .readonly(true)
-                                            .aria_label("译文"),
-                                    )
-                                },
-                            )
-                            .when_some(notice, |view, (tone, message)| {
-                                let tint = match tone {
-                                    Tone::Info => theme.primary,
-                                    Tone::Warning => theme.warning,
-                                    Tone::Error => theme.danger,
-                                };
-                                view.child(
-                                    div()
-                                        .absolute()
-                                        .bottom_2()
-                                        .left_4()
-                                        .right_4()
-                                        .bg(background)
-                                        .border_1()
-                                        .border_color(tint.opacity(0.5))
-                                        .rounded_md()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .px_3()
-                                                .py_2()
-                                                .text_sm()
-                                                .text_color(foreground)
-                                                .bg(tint.opacity(0.08))
-                                                .child(
-                                                    div().flex_1().min_w_0().child(message.clone()),
-                                                )
-                                                .when(self.notice.is_some(), |view| {
-                                                    view.child(
-                                                        Button::new("dismiss-result-notice")
-                                                            .label("×")
-                                                            .small()
-                                                            .accessibility_label("关闭译文提示")
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.notice = None;
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                    )
-                                                }),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left_1_2()
-                            .top_1_2()
-                            .ml(px(-26.))
-                            .mt(px(-26.))
-                            .child(controls),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .child(
-                        Button::new("clear")
-                            .label("清空")
-                            .small()
-                            .disabled(source_empty)
-                            .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
-                    )
-                    .child(
-                        Button::new("auto")
-                            .label(if self.settings.general.auto_submit {
-                                "☑ 自动提交"
-                            } else {
-                                "☐ 自动提交"
-                            })
-                            .small()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.toggle_automatic(window, cx)
-                                }),
-                            ),
-                    )
-                    .child(self.dropdown(MenuKind::Addition, cx))
-                    .child(self.dropdown(MenuKind::Model, cx))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("copy")
-                            .label("复制")
-                            .small()
-                            .disabled(!self.workflow.can_copy())
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_result(cx))),
-                    ),
             )
     }
 }
