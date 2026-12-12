@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ai_translator::{
     diagnostics::LOG_FILE,
@@ -208,21 +208,37 @@ impl Preferences {
             })
             .expect("settings window");
 
-            cx.background_executor()
-                .timer(Duration::from_millis(500))
-                .await;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let saved = cx
+                    .update(|_, cx| {
+                        entity.update(cx, |view, _| {
+                            view.store
+                                .load()
+                                .unwrap()
+                                .settings
+                                .additions
+                                .iter()
+                                .any(|item| {
+                                    item.name == "精简语气" && item.value == "译文简洁自然。"
+                                })
+                        })
+                    })
+                    .expect("settings window")
+                    .expect("settings view");
+                if saved {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "inline edits were not saved");
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
             cx.update(|window, cx| {
                 entity
                     .update(cx, |view, cx| {
-                        let saved = view.store.load().unwrap().settings;
-                        let added = saved
-                            .additions
-                            .iter()
-                            .find(|item| item.name == "精简语气")
-                            .expect("inline name was saved");
-                        assert_eq!(added.value, "译文简洁自然。");
-                        let draft =
-                            &view.mapping_drafts[&(MappingKind::Addition, added.id.clone())];
+                        let id = view.addition_mapping.clone().expect("selected addition");
+                        let draft = &view.mapping_drafts[&(MappingKind::Addition, id)];
                         draft.value.update(cx, |input, cx| {
                             input.replace_all("保留术语，译文简洁。", window, cx)
                         });
