@@ -169,11 +169,6 @@ pub(crate) fn clipboard_version() -> Option<u64> {
     Some(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn clipboard_version() -> Option<u64> {
-    None
-}
-
 #[cfg(target_os = "windows")]
 fn win32_handle(window: &Window) -> Result<windows::Win32::Foundation::HWND, String> {
     let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;

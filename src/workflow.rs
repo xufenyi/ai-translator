@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use ai_translator::{settings::Settings, translation::CancellationToken};
+use ai_translator::{
+    settings::{Optimization, Protocol, Settings},
+    translation::CancellationToken,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Snapshot {
@@ -9,6 +12,10 @@ pub(crate) struct Snapshot {
     model: String,
     target: String,
     addition: String,
+    endpoint: String,
+    protocol: Protocol,
+    optimization: Option<Optimization>,
+    template: String,
 }
 
 impl Snapshot {
@@ -24,6 +31,10 @@ impl Snapshot {
             model: model.name.clone(),
             target: target.value.clone(),
             addition: addition.value.clone(),
+            endpoint: provider.base_url.clone(),
+            protocol: provider.protocol,
+            optimization: provider.optimize.then_some(provider.optimization),
+            template: settings.prompt_template.clone(),
         })
     }
 }
@@ -200,6 +211,10 @@ mod tests {
             model: "test/model.1".into(),
             target: "English".into(),
             addition: String::new(),
+            endpoint: "http://127.0.0.1/v1".into(),
+            protocol: Protocol::ChatCompletions,
+            optimization: None,
+            template: String::new(),
         }
     }
 

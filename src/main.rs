@@ -1,18 +1,28 @@
 mod desktop;
+mod preferences;
 mod probe;
+mod shortcuts;
 mod workflow;
 
 use ai_translator::settings::{Settings, SettingsStore};
 
 use gpui::{
-    Action as _, App, AppContext as _, Bounds, KeyBinding, KeyBindingContextPredicate,
-    WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
+    App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowDecorations, WindowOptions,
+    actions, px, size,
 };
 use gpui_component::Root;
 
 actions!(
     translator,
-    [HideWindow, Translate, StopTranslation, CopyResult]
+    [
+        HideWindow,
+        Translate,
+        StopTranslation,
+        CopyResult,
+        OpenSettings,
+        ConfirmEdit,
+        CancelEdit
+    ]
 );
 
 const KEY_CONTEXT: &str = "Translator";
@@ -35,7 +45,12 @@ fn main() {
         .find(|pair| pair[0] == "--translation-smoke-test")
         .map(|pair| &pair[1]);
     let flow_test = flow_directory.is_some();
-    let store = if let Some(directory) = flow_directory {
+    let settings_directory = args
+        .windows(2)
+        .find(|pair| pair[0] == "--settings-smoke-test")
+        .map(|pair| &pair[1]);
+    let settings_test = settings_directory.is_some();
+    let store = if let Some(directory) = flow_directory.or(settings_directory) {
         Ok(SettingsStore::new(directory))
     } else {
         SettingsStore::for_current_user()
@@ -56,58 +71,19 @@ fn main() {
     }
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
-        let shortcuts = &settings.general.shortcuts;
-        let context = std::rc::Rc::new(
-            KeyBindingContextPredicate::parse(KEY_CONTEXT).expect("valid shortcut context"),
-        );
-        let editor_context = std::rc::Rc::new(
-            KeyBindingContextPredicate::parse("Translator > Input")
-                .expect("valid editor shortcut context"),
-        );
-        let bindings: Vec<_> = [
-            (
-                shortcuts.hide_window.as_deref(),
-                HideWindow.boxed_clone(),
-                false,
+        if !shortcuts::rebind(&settings.general.shortcuts, cx) {
+            notice = Some("已忽略无效或重复的主窗口快捷键".into());
+        }
+        cx.bind_keys([
+            KeyBinding::new("escape", CancelEdit, Some("TranslatorPreferences")),
+            KeyBinding::new(
+                "enter",
+                ConfirmEdit,
+                Some("TranslatorPreferences > PrefConfirm"),
             ),
-            (
-                shortcuts.translate.as_deref(),
-                Translate.boxed_clone(),
-                true,
-            ),
-            (
-                shortcuts.stop.as_deref(),
-                StopTranslation.boxed_clone(),
-                true,
-            ),
-            (
-                shortcuts.copy_result.as_deref(),
-                CopyResult.boxed_clone(),
-                true,
-            ),
-        ]
-        .into_iter()
-        .flat_map(|(keys, action, in_editor)| {
-            let mut bindings = Vec::new();
-            if let Some(keys) = keys {
-                for scope in [
-                    Some(context.clone()),
-                    in_editor.then(|| editor_context.clone()),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    match KeyBinding::load(keys, action.boxed_clone(), Some(scope), false, None, cx)
-                    {
-                        Ok(binding) => bindings.push(binding),
-                        Err(_) => notice = Some("已忽略无法识别的主窗口快捷键".into()),
-                    }
-                }
-            }
-            bindings
-        })
-        .collect();
-        cx.bind_keys(bindings);
+        ]);
+        let show_at_startup =
+            settings.general.show_at_startup || smoke_test || flow_test || settings_test;
         let bounds = Bounds::centered(None, size(px(1000.), px(440.)), cx);
         let opened = cx.open_window(
             WindowOptions {
@@ -116,6 +92,8 @@ fn main() {
                 window_decorations: Some(WindowDecorations::Client),
                 titlebar: None,
                 is_minimizable: false,
+                focus: show_at_startup,
+                show: show_at_startup,
                 app_id: Some("io.aitranslator.desktop".into()),
                 ..Default::default()
             },
@@ -132,6 +110,7 @@ fn main() {
                             smoke_test,
                             desktop_test,
                             flow_test,
+                            settings_test,
                         },
                     )
                 });
@@ -143,7 +122,9 @@ fn main() {
                 eprintln!("无法打开 GPUI 窗口：{error:#}");
                 std::process::exit(1);
             }
-            cx.update(|cx| cx.activate(true));
+            if show_at_startup {
+                cx.update(|cx| cx.activate(true));
+            }
         })
         .detach();
     });

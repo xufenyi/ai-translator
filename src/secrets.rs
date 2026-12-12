@@ -68,30 +68,50 @@ impl SecretStore {
     }
 
     pub fn set(&self, provider_id: &str, key: ApiKey) -> Result<(), SecretError> {
-        if !valid_id(provider_id) {
-            return Err(SecretError::InvalidProvider);
-        }
-        let _lock = storage::exclusive_lock(&self.directory.join("apikey.lock"))?;
-        let mut keys = self.read_keys()?;
-        keys.insert(provider_id.into(), key);
-        self.write_keys(&keys)
+        self.replace(provider_id, Some(key)).map(|_| ())
     }
 
     pub fn remove(&self, provider_id: &str) -> Result<bool, SecretError> {
+        self.replace(provider_id, None).map(|key| key.is_some())
+    }
+
+    pub(crate) fn replace(
+        &self,
+        provider_id: &str,
+        key: Option<ApiKey>,
+    ) -> Result<Option<ApiKey>, SecretError> {
+        let _lock = self.lock()?;
+        self.replace_locked(provider_id, key)
+    }
+
+    pub(crate) fn lock(&self) -> Result<fs::File, SecretError> {
+        Ok(storage::exclusive_lock(
+            &self.directory.join("apikey.lock"),
+        )?)
+    }
+
+    pub(crate) fn replace_locked(
+        &self,
+        provider_id: &str,
+        key: Option<ApiKey>,
+    ) -> Result<Option<ApiKey>, SecretError> {
         if !valid_id(provider_id) {
             return Err(SecretError::InvalidProvider);
         }
-        let _lock = storage::exclusive_lock(&self.directory.join("apikey.lock"))?;
         let mut keys = self.read_keys()?;
-        if keys.remove(provider_id).is_none() {
-            return Ok(false);
-        }
+        let previous = if let Some(key) = key {
+            keys.insert(provider_id.into(), key)
+        } else if let Some(previous) = keys.remove(provider_id) {
+            Some(previous)
+        } else {
+            return Ok(None);
+        };
         if keys.is_empty() {
             fs::remove_file(self.directory.join(API_KEY_FILE))?;
         } else {
             self.write_keys(&keys)?;
         }
-        Ok(true)
+        Ok(previous)
     }
 
     fn read_keys(&self) -> Result<KeyMap, SecretError> {

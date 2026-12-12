@@ -1,24 +1,48 @@
+mod clipboard;
+#[cfg(target_os = "linux")]
+mod portal;
 mod window;
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use async_channel::Sender;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use gpui::Window;
+use gpui::{OperatingSystem, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
 };
 
-pub(crate) use window::{clipboard_version, hide, set_top, show, start_drag, supports_top};
+pub(crate) use window::{hide, set_top, show, start_drag, supports_top};
 
-pub(crate) const SUPPORTS_CLIPBOARD_VERSION: bool =
-    cfg!(any(target_os = "windows", target_os = "macos"));
-
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Command {
     Show,
+    Settings,
     ToggleTop,
+    RetryHotkey,
+    ReloadSettings,
+    #[cfg(target_os = "linux")]
+    PortalStatus {
+        generation: u64,
+        status: String,
+        active: bool,
+    },
+    #[cfg(target_os = "linux")]
+    PortalShow(u64),
     Quit,
+}
+
+#[derive(Clone)]
+pub(crate) struct Capabilities {
+    pub(crate) hotkey: String,
+    pub(crate) tray: String,
+    pub(crate) pin: bool,
+    pub(crate) clipboard: bool,
 }
 
 pub(crate) struct Desktop {
@@ -26,19 +50,20 @@ pub(crate) struct Desktop {
     tray_pin: CheckMenuItem,
     tray_status: String,
     manager: Option<GlobalHotKeyManager>,
-    hotkey: Option<HotKey>,
-    registered: bool,
+    registered: Option<HotKey>,
+    route: Arc<AtomicU64>,
     hotkey_status: String,
     backend: &'static str,
+    commands: Sender<Command>,
+    smoke_test: bool,
+    pin_supported: bool,
+    clipboard: clipboard::Monitor,
+    #[cfg(target_os = "linux")]
+    portal: Option<portal::Handle>,
 }
 
 impl Desktop {
-    pub(crate) fn new(
-        window: &Window,
-        commands: Sender<Command>,
-        smoke_test: bool,
-        shortcut: Option<&str>,
-    ) -> Self {
+    pub(crate) fn new(window: &Window, commands: Sender<Command>, smoke_test: bool) -> Self {
         let backend = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Win32(_)) => "Windows",
             Ok(RawWindowHandle::AppKit(_)) => "macOS",
@@ -46,9 +71,8 @@ impl Desktop {
             Ok(RawWindowHandle::Wayland(_)) => "Linux · Wayland",
             _ => "未知窗口后端",
         };
-        let hotkey =
-            shortcut.and_then(|shortcut| shortcut.replace('-', "+").parse::<HotKey>().ok());
-        let tray_pin = CheckMenuItem::new("窗口置顶", supports_top(window), false, None);
+        let pin_supported = supports_top(window);
+        let tray_pin = CheckMenuItem::new("窗口置顶", pin_supported, false, None);
 
         let (tray, tray_status) = if smoke_test {
             (None, "冒烟测试".into())
@@ -65,82 +89,105 @@ impl Desktop {
                 Err(error) => (None, format!("不可用（{error}）")),
             }
         };
-        let (manager, hotkey_status) = if smoke_test {
-            (None, "冒烟测试".into())
-        } else if backend == "Linux · Wayland" {
-            (None, "需桌面 Portal，使用托盘或任务切换".into())
-        } else if let Some(hotkey) = hotkey {
-            match GlobalHotKeyManager::new() {
-                Ok(manager) => {
-                    let id = hotkey.id();
-                    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-                        if event.id == id && event.state == HotKeyState::Pressed {
-                            let _ = commands.try_send(Command::Show);
-                        }
-                    }));
-                    (Some(manager), "无".into())
-                }
-                Err(error) => (None, format!("不可用（{error}）")),
-            }
-        } else {
-            (
-                None,
-                if shortcut.is_some() {
-                    "格式无效"
-                } else {
-                    "无"
-                }
-                .into(),
-            )
-        };
-        let mut desktop = Self {
+        Self {
             tray,
             tray_pin,
             tray_status,
-            manager,
-            hotkey,
-            registered: false,
-            hotkey_status,
+            manager: None,
+            registered: None,
+            route: Arc::new(AtomicU64::new(0)),
+            hotkey_status: "无".into(),
             backend,
-        };
-        desktop.set_hotkey(true);
-        desktop
+            commands,
+            smoke_test,
+            pin_supported,
+            clipboard: clipboard::Monitor::new(backend),
+            #[cfg(target_os = "linux")]
+            portal: None,
+        }
     }
 
-    pub(crate) fn set_hotkey(&mut self, enable: bool) {
-        let (Some(manager), Some(hotkey)) = (&self.manager, self.hotkey) else {
-            return;
-        };
-        if enable == self.registered {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_portal(&mut self, runtime: &tokio::runtime::Runtime) {
+        if self.backend == "Linux · Wayland" && !self.smoke_test {
+            self.portal = Some(portal::Handle::new(runtime, self.commands.clone()));
+        }
+    }
+
+    pub(crate) fn set_shortcut(&mut self, shortcut: Option<&str>, os: OperatingSystem) {
+        self.route.store(0, Ordering::Release);
+        if let (Some(manager), Some(previous)) = (&self.manager, self.registered) {
+            if let Err(error) = manager.unregister(previous) {
+                self.hotkey_status = format!("注销失败，已停止响应（{error}）");
+                return;
+            }
+            self.registered = None;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &mut self.portal {
+            self.hotkey_status = portal.change(shortcut, os);
             return;
         }
-        let result = if enable {
-            manager.register(hotkey)
-        } else {
-            manager.unregister(hotkey)
+        let Some(shortcut) = shortcut else {
+            self.hotkey_status = "无".into();
+            return;
         };
-        match result {
+        if self.smoke_test {
+            self.hotkey_status = "冒烟测试".into();
+            return;
+        }
+        if self.backend == "Linux · Wayland" {
+            self.hotkey_status = "需桌面 Portal，使用托盘或任务切换".into();
+            return;
+        }
+        let Some(hotkey) = crate::shortcuts::native(shortcut, os) else {
+            self.hotkey_status = "系统无法识别此快捷键".into();
+            return;
+        };
+        if self.manager.is_none() {
+            match GlobalHotKeyManager::new() {
+                Ok(manager) => {
+                    let route = self.route.clone();
+                    let commands = self.commands.clone();
+                    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+                        if route.load(Ordering::Acquire) == u64::from(event.id) + 1
+                            && event.state == HotKeyState::Pressed
+                        {
+                            let _ = commands.try_send(Command::Show);
+                        }
+                    }));
+                    self.manager = Some(manager);
+                }
+                Err(error) => {
+                    self.hotkey_status = format!("系统热键不可用（{error}）");
+                    return;
+                }
+            }
+        }
+        match self
+            .manager
+            .as_ref()
+            .expect("hotkey manager")
+            .register(hotkey)
+        {
             Ok(()) => {
-                self.registered = enable;
-                self.hotkey_status = if enable {
-                    hotkey.to_string()
-                } else {
-                    "无".into()
-                };
+                self.registered = Some(hotkey);
+                self.route
+                    .store(u64::from(hotkey.id()) + 1, Ordering::Release);
+                self.hotkey_status = format!("已注册 · {hotkey}");
             }
             Err(error) => {
-                let action = if enable {
-                    "无法注册"
-                } else {
-                    "无法注销"
-                };
-                self.hotkey_status = format!("{action}（{error}）");
+                self.hotkey_status = format!("注册失败，可能冲突或需要系统授权（{error}）");
             }
         }
     }
 
     pub(crate) fn hotkey_enabled(&self) -> bool {
-        self.registered
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &self.portal {
+            return portal.active();
+        }
+        self.route.load(Ordering::Acquire) != 0
     }
 
     pub(crate) fn can_register(&self) -> bool {
@@ -152,7 +199,40 @@ impl Desktop {
     }
 
     pub(crate) fn has_restore_shortcut(&self) -> bool {
-        self.registered || (self.tray.is_some() && !cfg!(target_os = "linux"))
+        self.hotkey_enabled() || (self.tray.is_some() && !cfg!(target_os = "linux"))
+    }
+
+    pub(crate) fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            hotkey: self.hotkey_status.clone(),
+            tray: format!("{} · {}", self.backend, self.tray_status),
+            pin: self.pin_supported,
+            clipboard: self.clipboard.supported(),
+        }
+    }
+
+    pub(crate) fn report_invalid_shortcut(&mut self) {
+        self.hotkey_status = "快捷键无效或与应用内快捷键重复".into();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn portal_status(&mut self, generation: u64, status: String, active: bool) {
+        if let Some(portal) = &mut self.portal
+            && portal.status(generation, active)
+        {
+            self.hotkey_status = status;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn portal_activated(&self, generation: u64) -> bool {
+        self.portal
+            .as_ref()
+            .is_some_and(|portal| portal.matches(generation))
+    }
+
+    pub(crate) fn clipboard_version(&mut self) -> Option<u64> {
+        self.clipboard.version()
     }
 
     pub(crate) fn set_pinned(&self, pinned: bool) {
@@ -165,6 +245,26 @@ impl Desktop {
             self.backend, self.tray_status, self.hotkey_status
         )
     }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn verify_conflict(&mut self, os: OperatingSystem) {
+        let shortcut = "ctrl-alt-shift-f11";
+        let occupied = crate::shortcuts::native(shortcut, os).expect("valid conflict test key");
+        let other = GlobalHotKeyManager::new().expect("create competing hotkey window");
+        other
+            .register(occupied)
+            .expect("temporarily occupy test shortcut");
+        self.set_shortcut(Some(shortcut), os);
+        let disabled = !self.hotkey_enabled();
+        let status = self.hotkey_status.clone();
+        other.unregister(occupied).expect("release test shortcut");
+        assert!(disabled && status.contains("注册失败"), "{status}");
+        self.set_shortcut(Some(shortcut), os);
+        assert!(self.hotkey_enabled(), "{}", self.hotkey_status);
+        self.set_shortcut(None, os);
+        assert!(!self.hotkey_enabled());
+        assert_eq!(self.hotkey_status, "无");
+    }
 }
 
 fn build_tray(
@@ -173,15 +273,19 @@ fn build_tray(
 ) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     let show = MenuItem::new("显示主窗口", true, None);
+    let settings = MenuItem::new("设置", true, None);
     let quit = MenuItem::new("退出", true, None);
-    menu.append_items(&[&show, pin, &quit])?;
+    menu.append_items(&[&show, &settings, pin, &quit])?;
     let show_id = show.id().clone();
+    let settings_id = settings.id().clone();
     let pin_id = pin.id().clone();
     let quit_id = quit.id().clone();
     let menu_commands = commands.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         let command = if event.id == show_id {
             Command::Show
+        } else if event.id == settings_id {
+            Command::Settings
         } else if event.id == pin_id {
             Command::ToggleTop
         } else if event.id == quit_id {

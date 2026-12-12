@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use ai_translator::{
+    diagnostics::Event,
     settings::Settings,
     translation::{Finish, IncompleteReason, TranslationError, TranslationRequest},
 };
@@ -8,7 +9,7 @@ use gpui::{Context, Window};
 
 use crate::workflow::Snapshot;
 
-use super::{MenuKind, Probe};
+use super::{MenuKind, Probe, Tone};
 
 enum Response {
     Delta(String),
@@ -18,7 +19,7 @@ enum Response {
 impl Probe {
     pub(super) fn check_availability(&mut self) {
         self.unavailable = match (self.settings.selected_model(), &self.secrets, &self.client) {
-            (None, _, _) => Some("请先在 settings.json 中配置服务商和模型".into()),
+            (None, _, _) => Some("请先在设置中添加服务商和模型".into()),
             (_, None, _) => Some("无法打开 API Key 存储目录".into()),
             (_, _, None) => Some("无法初始化翻译连接".into()),
             (Some((provider, _)), Some(secrets), Some(_)) => match secrets.get(&provider.id) {
@@ -34,7 +35,7 @@ impl Probe {
         self.timer_task.take();
     }
 
-    fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let value = self.source.read(cx).value();
         let snapshot = Snapshot::new(&value, &self.settings);
         let was_active = self.workflow.active_id().is_some();
@@ -45,6 +46,7 @@ impl Probe {
         if was_active {
             self.response_task.take();
             self.show_finished_text(window, cx);
+            self.log(Event::TranslationStopped);
         }
         self.notice = None;
         self.suggestion = None;
@@ -170,6 +172,7 @@ impl Probe {
                 .await;
             let _ = sender.try_send(Response::Finish(outcome));
         });
+        self.log(Event::TranslationStarted);
         self.response_task = Some(cx.spawn_in(window, async move |entity, cx| {
             while let Ok(response) = receiver.recv().await {
                 let changed = cx.update(|window, cx| {
@@ -213,6 +216,12 @@ impl Probe {
             return;
         }
         self.show_finished_text(window, cx);
+        self.log(Event::for_outcome(&outcome));
+        self.tone = match &outcome {
+            Ok(Finish::Incomplete(_)) => Tone::Warning,
+            Err(_) => Tone::Error,
+            _ => Tone::Info,
+        };
         self.notice = match outcome {
             Ok(Finish::Completed) => None,
             Ok(Finish::Cancelled) => Some("已停止翻译".into()),
@@ -234,7 +243,8 @@ impl Probe {
         if self.workflow.stop() {
             self.response_task.take();
             self.show_finished_text(window, cx);
-            self.notice = Some("已停止翻译".into());
+            self.report(Tone::Info, "已停止翻译");
+            self.log(Event::TranslationStopped);
             cx.notify();
         }
     }

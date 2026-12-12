@@ -9,4 +9,5 @@
 /apikey.lock
 /settings.json
 /settings.lock
+/diagnostics.log
 /settings.corrupt-*.json

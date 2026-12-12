@@ -1,6 +1,6 @@
 # AI 翻译器
 
-默认启动 GPUI 翻译窗口。左栏可输入或粘贴多行原文，右栏显示流式译文。目标语言、附加要求和模型由本机配置提供。首次使用可以从下方的配置示例开始。
+默认启动 GPUI 翻译窗口。左栏可输入或粘贴多行原文，右栏显示流式译文。可从托盘、主窗口的“设置”按钮或默认的 `Ctrl+,`（macOS 上是 `Command+,`）打开设置。首次使用可在“模型管理”中添加服务商和模型。
 
 ## 构建和运行
 
@@ -24,7 +24,7 @@ sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
 1. 用中文输入法组词、选词和取消组词。候选未上屏时应暂停自动提交。普通 Enter 换行，`Ctrl+Enter` 或 macOS 的 `Command+Enter` 立即提交。
 2. 开启自动提交，输入后等待 2 秒，观察环形进度条，再等 5 秒自动提交。在等待时继续编辑、收起窗口、切换窗口或展开下拉菜单，确认计时取消。确认新选项会重新计时，再次选择当前选项会保持暂停。
 3. 接收流式译文时移动指针到按钮上并停止，也可用 `Ctrl+Shift+Enter` 或 `Command+Shift+Enter`。流式片段无法复制，停止后可以复制。等新请求的第一段译文时，仍可复制上一份结果。完整译文支持鼠标选取和整段复制，整段快捷键默认为 `Ctrl+Shift+C` 或 `Command+Shift+C`。
-4. 复制另一段纯文本并取用剪贴板建议。Linux 可点击“剪贴板”读取。用左上角关闭按钮或 Esc 收起窗口，从托盘或可用的全局呼出键恢复，检查原文和译文是否保留。
+4. 复制另一段纯文本并取用左侧提示卡。无法监听的桌面可点击“剪贴板”读取。右侧提示卡会显示复制、停止、截断和错误等状态。用左上角关闭按钮或 Esc 收起窗口，从托盘或可用的全局呼出键恢复，检查原文和译文是否保留。
 5. 确认主窗口和托盘菜单的置顶状态同步，拖动顶栏留白并缩放窗口。用“清空”取消当前请求并清空两栏，确保迟到的译文片段不会重新出现。
 
 下列命令在当前桌面打开窗口测试多行输入和收起恢复，以及使用回环模拟服务测试快捷键提交、组词拦截、复制和清空。第二条命令会把测试译文写入系统剪贴板。
@@ -40,8 +40,8 @@ cargo test --locked --test phase3_desktop -- --ignored --nocapture
 | --- | --- | --- |
 | Windows | 托盘、`Ctrl+Alt+Space`、剪贴板版本、原生隐藏和置顶 | 托盘和热键均不可用时，收起退回最小化，可从任务栏恢复。 |
 | macOS | 菜单栏图标、`Control+Shift+Space`、剪贴板版本、AppKit 隐藏和置顶 | 按系统的剪贴板访问设置验证读取。 |
-| Linux X11 | StatusNotifier 托盘、`Ctrl+Alt+Space`、主动读写剪贴板、EWMH 置顶请求 | 收起使用最小化。系统面板决定是否显示托盘，窗口管理器决定是否执行置顶。 |
-| Linux Wayland | StatusNotifier 托盘、主动读写剪贴板、客户端窗口装饰 | 从任务切换器或可用的托盘恢复。全局快捷键需要 Portal，通用置顶和剪贴板版本监听暂不可用。 |
+| Linux X11 | StatusNotifier 托盘、`Ctrl+Alt+Space`、XFixes 剪贴板版本监听、EWMH 置顶请求 | 收起使用最小化。窗口管理器决定是否执行置顶，缺少 XFixes 时可主动读取剪贴板。 |
+| Linux Wayland | StatusNotifier 托盘、GlobalShortcuts Portal、主动读写剪贴板 | 全局呼出取决于桌面支持和用户授权。可从任务切换器或可用的托盘恢复。通用置顶和剪贴板版本监听暂不可用。 |
 
 Linux 桌面可以用以下命令查看当前合成器会话和桌面是否暴露全局快捷键 Portal。接口可见与快捷键实际获准是两项检查。
 
@@ -49,6 +49,20 @@ Linux 桌面可以用以下命令查看当前合成器会话和桌面是否暴�
 printf '%s\n' "$XDG_SESSION_TYPE"
 gdbus introspect --session --dest org.freedesktop.portal.Desktop \
   --object-path /org/freedesktop/portal/desktop | grep 'GlobalShortcuts'
+```
+
+## 设置验收
+
+1. 在“通用设置”录入快捷键，尝试与另一项重复的组合，确认列表提示冲突。把全局呼出设为“无”后尝试原组合，再从托盘打开设置并重启应用检查状态。Wayland 的授权或拒绝会显示在全局呼出这一行。
+2. 调整自动提交计时、剪贴板建议和启动选项。登录项分别通过 Windows 当前用户 Run 注册表、macOS LaunchAgents 和 Linux XDG Autostart 管理。固定程序路径后再开启登录自启，由实际登录会话验收。关掉“启动时显示主窗口”且没有可确认的恢复入口时，应用会显示主窗口。
+3. 在“模型管理”添加服务商和模型。服务商可用右键或双击编辑，模型可用双击编辑。服务商改名后仍使用原来的 Key，Key 输入框留空时保留已设置的值。删除服务商会在确认后移除其模型和 Key。
+4. 在“提示词管理”保存模板及两类变量映射。检查无效模板的报错，以及附加要求中的“无”保持空值。保存后，主窗口的可选模型和映射立即刷新。
+5. 开启诊断后检查配置目录的 `diagnostics.log`，关闭时文件会被删除。日志记录时间与固定事件类型，以及可用时的 HTTP 状态码。
+
+设置冒烟测试打开真实窗口，使用独立临时目录和模拟登录项。
+
+```sh
+cargo test --locked --test phase4 -- --ignored --nocapture
 ```
 
 ## 配置与请求检查
@@ -94,7 +108,7 @@ Windows 使用 `%LOCALAPPDATA%\AITranslator`，macOS 使用 `~/Library/Applicati
 在原仓库运行以下命令，把 ZIP 带到目标系统。解压目录可直接运行 `cargo run --locked`。
 
 ```sh
-git archive --format=zip --prefix=ai-translator/ -o ai-translator-phase3.zip HEAD
+git archive --format=zip --prefix=ai-translator/ -o ai-translator-phase4.zip HEAD
 ```
 
 归档包含源码、锁文件、工具链版本和本说明。原始设计和回应文档保留在原工作区。

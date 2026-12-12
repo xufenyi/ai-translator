@@ -1,17 +1,23 @@
 mod flow;
+mod settings_window;
 mod view;
 
 use std::time::Duration;
 
 use ai_translator::{
+    diagnostics::{self, Event},
     secrets::SecretStore,
     settings::{Settings, SettingsStore},
     translation::{Timeouts, TranslationClient},
 };
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, EntityInputHandler, Keystroke, Task, Window,
+    WindowHandle,
 };
-use gpui_component::input::{InputEvent, TextareaState};
+use gpui_component::{
+    Root,
+    input::{InputEvent, TextareaState},
+};
 use tokio::runtime::{Builder, Runtime};
 
 use crate::{
@@ -26,6 +32,7 @@ pub(crate) struct Startup {
     pub(crate) smoke_test: bool,
     pub(crate) desktop_test: bool,
     pub(crate) flow_test: bool,
+    pub(crate) settings_test: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -35,15 +42,28 @@ enum MenuKind {
     Model,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Tone {
+    Info,
+    Warning,
+    Error,
+}
+
 pub(crate) struct Probe {
     source: Entity<TextareaState>,
     output: Entity<TextareaState>,
     desktop: Desktop,
+    commands: async_channel::Sender<Command>,
+    capabilities: Entity<desktop::Capabilities>,
+    preferences: Option<WindowHandle<Root>>,
+    preferences_opening: bool,
+    settings_test: bool,
     pinned: bool,
     clipboard_task: Option<Task<()>>,
     clipboard_version: Option<u64>,
     suggestion: Option<String>,
     notice: Option<String>,
+    tone: Tone,
     config_notice: Option<String>,
     settings: Settings,
     store: Option<SettingsStore>,
@@ -68,16 +88,18 @@ impl Probe {
             smoke_test,
             desktop_test,
             flow_test,
+            settings_test,
         } = startup;
         let source = cx.new(|cx| TextareaState::new(window, cx).placeholder("输入或粘贴多行原文…"));
         let output = cx.new(|cx| TextareaState::new(window, cx).placeholder("译文将在此显示"));
         let (sender, receiver) = async_channel::unbounded();
-        let desktop = Desktop::new(
+        #[allow(unused_mut)]
+        let mut desktop = Desktop::new(
             window,
-            sender,
-            flow_test || (smoke_test && !desktop_test),
-            settings.general.shortcuts.show_window.as_deref(),
+            sender.clone(),
+            flow_test || settings_test || (smoke_test && !desktop_test),
         );
+        let capabilities = cx.new(|_| desktop.capabilities());
 
         cx.spawn_in(window, async move |entity, cx| {
             while let Ok(command) = receiver.recv().await {
@@ -165,15 +187,25 @@ impl Probe {
                     .ok()
                     .map(|runtime| (runtime, client))
             });
+        #[cfg(target_os = "linux")]
+        if let Some((runtime, _)) = &client {
+            desktop.start_portal(runtime);
+        }
         let mut view = Self {
             source,
             output,
             desktop,
+            commands: sender,
+            capabilities,
+            preferences: None,
+            preferences_opening: false,
+            settings_test,
             pinned: false,
             clipboard_task: None,
             clipboard_version: None,
             suggestion: None,
             notice: None,
+            tone: Tone::Info,
             config_notice: notice,
             settings,
             store,
@@ -189,15 +221,38 @@ impl Probe {
             hidden: false,
         };
         view.check_availability();
+        view.register_shortcut(cx);
         if view.settings.general.watch_clipboard
-            && desktop::SUPPORTS_CLIPBOARD_VERSION
+            && view.desktop.capabilities().clipboard
             && !smoke_test
             && !flow_test
+            && !settings_test
         {
             view.watch_clipboard(window, cx);
         }
         if view.settings.general.pin_at_startup && desktop::supports_top(window) {
             view.command(Command::ToggleTop, window, cx);
+        }
+        if !view.settings.general.show_at_startup && !smoke_test && !flow_test && !settings_test {
+            if view.desktop.has_restore_shortcut() {
+                view.hidden = true;
+            } else {
+                view.config_notice =
+                    Some("当前没有可确认的后台呼出入口，启动时将显示主窗口".into());
+                let this = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.command(Command::Show, window, cx));
+                });
+            }
+        }
+        if !smoke_test && !flow_test && !settings_test {
+            view.configure_diagnostics(Event::ApplicationStarted);
+        }
+        if settings_test {
+            let this = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.open_preferences(window, cx));
+            });
         }
         view
     }
@@ -234,9 +289,14 @@ impl Probe {
                         assert!(this.desktop.has_tray(), "{}", this.desktop.status());
                         if this.desktop.can_register() {
                             assert!(this.desktop.hotkey_enabled(), "{}", this.desktop.status());
-                            this.desktop.set_hotkey(false);
+                            #[cfg(target_os = "windows")]
+                            this.desktop.verify_conflict(cx.platform_info().os);
+                            this.desktop.set_shortcut(None, cx.platform_info().os);
                             assert!(!this.desktop.hotkey_enabled(), "{}", this.desktop.status());
-                            this.desktop.set_hotkey(true);
+                            this.desktop.set_shortcut(
+                                this.settings.general.shortcuts.show_window.as_deref(),
+                                cx.platform_info().os,
+                            );
                             assert!(this.desktop.hotkey_enabled(), "{}", this.desktop.status());
                         }
                         if desktop::supports_top(window) {
@@ -401,13 +461,32 @@ impl Probe {
             Command::ToggleTop => {
                 let pinned = !self.pinned;
                 if let Err(error) = desktop::set_top(window, pinned) {
-                    self.notice = Some(format!("置顶失败：{error}"));
+                    self.report(Tone::Error, format!("置顶失败（{error}）"));
                 } else {
                     self.pinned = pinned;
                     self.notice = None;
                 }
                 self.desktop.set_pinned(self.pinned);
                 cx.notify();
+            }
+            Command::Settings => self.open_preferences(window, cx),
+            Command::RetryHotkey => self.register_shortcut(cx),
+            Command::ReloadSettings => self.reload_settings(window, cx),
+            #[cfg(target_os = "linux")]
+            Command::PortalStatus {
+                generation,
+                status,
+                active,
+            } => {
+                self.desktop.portal_status(generation, status, active);
+                self.update_capabilities(cx);
+                cx.notify();
+            }
+            #[cfg(target_os = "linux")]
+            Command::PortalShow(generation) => {
+                if self.desktop.portal_activated(generation) {
+                    self.command(Command::Show, window, cx);
+                }
             }
             Command::Quit => cx.quit(),
         }
@@ -426,14 +505,37 @@ impl Probe {
         if self.workflow.can_copy() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.workflow.result().into()));
             self.suggestion = None;
-            self.notice = Some("已复制译文".into());
+            self.report(Tone::Info, "已复制译文");
         }
-        self.clipboard_version = desktop::clipboard_version();
+        self.clipboard_version = self.desktop.clipboard_version();
         cx.notify();
     }
 
+    fn report(&mut self, tone: Tone, text: impl Into<String>) {
+        self.tone = tone;
+        self.notice = Some(text.into());
+    }
+
+    fn configure_diagnostics(&mut self, event: Event) {
+        let Some(store) = &self.store else { return };
+        let result = if self.settings.general.diagnostics {
+            diagnostics::write(store.directory(), event)
+        } else {
+            diagnostics::clear(store.directory())
+        };
+        if let Err(error) = result {
+            self.config_notice = Some(format!("无法更新诊断日志（{error}）"));
+        }
+    }
+
+    fn log(&mut self, event: Event) {
+        if self.settings.general.diagnostics {
+            self.configure_diagnostics(event);
+        }
+    }
+
     fn read_clipboard(&mut self, cx: &mut Context<Self>) {
-        self.clipboard_version = desktop::clipboard_version();
+        self.clipboard_version = self.desktop.clipboard_version();
         let source = self.source.read(cx).value();
         let output = self.workflow.result();
         self.suggestion = cx
@@ -448,7 +550,12 @@ impl Probe {
     }
 
     fn poll_clipboard(&mut self, cx: &mut Context<Self>) {
-        let current = desktop::clipboard_version();
+        let current = self.desktop.clipboard_version();
+        if current.is_none() && !self.desktop.capabilities().clipboard {
+            self.clipboard_task.take();
+            self.update_capabilities(cx);
+            cx.notify();
+        }
         if current.is_some() && self.clipboard_version != current {
             self.read_clipboard(cx);
         }

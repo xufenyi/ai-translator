@@ -11,9 +11,11 @@ use gpui_component::{
     spinner::Spinner,
 };
 
-use crate::{CopyResult, HideWindow, KEY_CONTEXT, StopTranslation, Translate, desktop};
+use crate::{
+    CopyResult, HideWindow, KEY_CONTEXT, OpenSettings, StopTranslation, Translate, desktop,
+};
 
-use super::{MenuKind, Probe};
+use super::{MenuKind, Probe, Tone};
 
 struct Choice {
     label: String,
@@ -203,13 +205,22 @@ impl Probe {
 impl Render for Probe {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, foreground, muted, border) = (
-            theme.background,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.border,
-        );
-        let editor_height = (window.viewport_size().height - px(144.)).max(px(190.));
+        let (background, foreground, border) = (theme.background, theme.foreground, theme.border);
+        let notice = self
+            .notice
+            .as_ref()
+            .map(|message| (self.tone, message))
+            .or_else(|| {
+                self.unavailable
+                    .as_ref()
+                    .map(|message| (Tone::Warning, message))
+            })
+            .or_else(|| {
+                self.config_notice
+                    .as_ref()
+                    .map(|message| (Tone::Warning, message))
+            });
+        let editor_height = (window.viewport_size().height - px(103.)).max(px(190.));
         let source_empty = self.source.read(cx).value().trim().is_empty();
         let controls = self.translate_button(cx);
         div()
@@ -225,6 +236,9 @@ impl Render for Probe {
             .on_action(cx.listener(|this, _: &Translate, window, cx| this.submit(None, window, cx)))
             .on_action(cx.listener(|this, _: &StopTranslation, window, cx| this.stop(window, cx)))
             .on_action(cx.listener(|this, _: &CopyResult, _, cx| this.copy_result(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_preferences(window, cx)),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -258,18 +272,25 @@ impl Render for Probe {
                             .child("源语言自动检测"),
                     )
                     .child(self.dropdown(MenuKind::Target, cx))
-                    .when(!desktop::SUPPORTS_CLIPBOARD_VERSION, |view| {
-                        view.child(
-                            Button::new("clipboard")
-                                .label("剪贴板")
-                                .small()
-                                .tooltip("读取剪贴板并预览")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_countdown();
-                                    this.read_clipboard(cx);
-                                })),
-                        )
-                    })
+                    .when(
+                        !self.capabilities.read(cx).clipboard
+                            || !self.settings.general.watch_clipboard,
+                        |view| {
+                            view.child(
+                                Button::new("clipboard")
+                                    .label("剪贴板")
+                                    .small()
+                                    .tooltip("读取剪贴板并预览")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_countdown();
+                                        this.read_clipboard(cx);
+                                    })),
+                            )
+                        },
+                    )
+                    .child(Button::new("settings").label("设置").small().on_click(
+                        cx.listener(|this, _, window, cx| this.open_preferences(window, cx)),
+                    ))
                     .child(
                         Button::new("pin")
                             .label(if self.pinned { "已置顶" } else { "置顶" })
@@ -308,40 +329,130 @@ impl Render for Probe {
                                     .take(45)
                                     .collect();
                                 this.child(
-                                    div().absolute().left_2().right_5().bottom_2().child(
-                                        Button::new("accept-clipboard")
-                                            .label(format!("取用剪贴板 · {preview}"))
-                                            .small()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.accept_clipboard(window, cx)
-                                            })),
-                                    ),
+                                    div()
+                                        .absolute()
+                                        .left_2()
+                                        .right_5()
+                                        .bottom_2()
+                                        .bg(background)
+                                        .border_1()
+                                        .border_color(border)
+                                        .rounded_md()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .p_1()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_sm()
+                                                        .pl_2()
+                                                        .child(preview),
+                                                )
+                                                .child(
+                                                    Button::new("accept-clipboard")
+                                                        .label("取用")
+                                                        .small()
+                                                        .tooltip("将剪贴板内容填入原文")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.accept_clipboard(window, cx)
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new("discard-clipboard")
+                                                        .label("×")
+                                                        .small()
+                                                        .accessibility_label("关闭剪贴板建议")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.suggestion = None;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        ),
                                 )
                             }),
                     )
                     .child(div().w(px(1.)).bg(border))
-                    .child(div().flex_1().min_w_0().when_else(
-                        self.workflow.streaming(),
-                        |view| {
-                            view.child(
-                                div()
-                                    .id("streaming-translation")
-                                    .h(editor_height)
-                                    .overflow_y_scroll()
-                                    .px_3()
-                                    .py_2()
-                                    .child(self.workflow.result().to_owned()),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .when_else(
+                                self.workflow.streaming(),
+                                |view| {
+                                    view.child(
+                                        div()
+                                            .id("streaming-translation")
+                                            .h(editor_height)
+                                            .overflow_y_scroll()
+                                            .px_3()
+                                            .py_2()
+                                            .child(self.workflow.result().to_owned()),
+                                    )
+                                },
+                                |view| {
+                                    view.child(
+                                        Textarea::new(&self.output)
+                                            .h(editor_height)
+                                            .readonly(true)
+                                            .aria_label("译文"),
+                                    )
+                                },
                             )
-                        },
-                        |view| {
-                            view.child(
-                                Textarea::new(&self.output)
-                                    .h(editor_height)
-                                    .readonly(true)
-                                    .aria_label("译文"),
-                            )
-                        },
-                    ))
+                            .when_some(notice, |view, (tone, message)| {
+                                let tint = match tone {
+                                    Tone::Info => theme.primary,
+                                    Tone::Warning => theme.warning,
+                                    Tone::Error => theme.danger,
+                                };
+                                view.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_2()
+                                        .left_4()
+                                        .right_4()
+                                        .bg(background)
+                                        .border_1()
+                                        .border_color(tint.opacity(0.5))
+                                        .rounded_md()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .px_3()
+                                                .py_2()
+                                                .text_sm()
+                                                .text_color(foreground)
+                                                .bg(tint.opacity(0.08))
+                                                .child(
+                                                    div().flex_1().min_w_0().child(message.clone()),
+                                                )
+                                                .when(self.notice.is_some(), |view| {
+                                                    view.child(
+                                                        Button::new("dismiss-result-notice")
+                                                            .label("×")
+                                                            .small()
+                                                            .accessibility_label("关闭译文提示")
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.notice = None;
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -358,7 +469,7 @@ impl Render for Probe {
                     .items_center()
                     .gap_2()
                     .px_4()
-                    .pt_2()
+                    .py_2()
                     .child(
                         Button::new("clear")
                             .label("清空")
@@ -389,23 +500,6 @@ impl Render for Probe {
                             .small()
                             .disabled(!self.workflow.can_copy())
                             .on_click(cx.listener(|this, _, _, cx| this.copy_result(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .h(px(32.))
-                    .px_4()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .text_xs()
-                    .text_color(muted)
-                    .when_some(
-                        self.notice
-                            .clone()
-                            .or_else(|| self.unavailable.clone())
-                            .or_else(|| self.config_notice.clone()),
-                        |view, notice| view.child(div().truncate().child(notice)),
                     ),
             )
     }

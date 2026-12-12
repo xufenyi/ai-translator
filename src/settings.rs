@@ -1,4 +1,7 @@
+mod edit;
 mod recovery;
+
+pub use edit::{EditError, KeyEdit};
 
 use std::{
     collections::HashSet,
@@ -334,6 +337,7 @@ pub struct LoadedSettings {
     pub notices: Vec<RecoveryNotice>,
 }
 
+#[derive(Clone)]
 pub struct SettingsStore {
     directory: PathBuf,
 }
