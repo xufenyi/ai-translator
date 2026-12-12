@@ -7,7 +7,7 @@ use crate::{
     desktop,
 };
 
-use super::Probe;
+use super::TranslatorWindow;
 
 #[derive(Default)]
 pub(super) struct Presentation {
@@ -25,7 +25,7 @@ pub(super) struct Timings {
     pub(super) received_text: bool,
 }
 
-impl Probe {
+impl TranslatorWindow {
     pub(super) fn refresh_fonts(&mut self, cx: &mut Context<Self>) {
         let settings = &self.settings.appearance;
         let fonts = if [

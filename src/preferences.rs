@@ -1,7 +1,10 @@
 mod appearance;
 mod forms;
+mod mappings;
 mod pages;
 mod smoke;
+
+use std::collections::HashMap;
 
 use ai_translator::{
     autostart, diagnostics,
@@ -9,8 +12,8 @@ use ai_translator::{
 };
 use async_channel::Sender;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InputPreference, Render, Role, Subscription, Window,
-    div, prelude::*, px,
+    AppContext, Context, Entity, FocusHandle, InputPreference, Render, Role, ScrollHandle,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Sizable,
@@ -20,11 +23,12 @@ use gpui_component::{
 
 use crate::{
     CancelEdit, ConfirmEdit,
-    desktop::{Capabilities, Command},
+    desktop::{self, Capabilities, Command},
     shortcuts::{self, Kind},
 };
 
 use forms::Editor;
+use mappings::{MappingDraft, MappingKey};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Page {
@@ -38,6 +42,8 @@ pub(crate) struct Preferences {
     settings: Settings,
     commands: Sender<Command>,
     capabilities: Entity<Capabilities>,
+    acrylic_available: bool,
+    acrylic: bool,
     focus: FocusHandle,
     modal_focus: FocusHandle,
     confirm_focus: FocusHandle,
@@ -49,6 +55,12 @@ pub(crate) struct Preferences {
     countdown: Entity<InputState>,
     prompt: Entity<TextareaState>,
     typography: appearance::Typography,
+    page_scroll: ScrollHandle,
+    providers_scroll: ScrollHandle,
+    models_scroll: ScrollHandle,
+    targets_scroll: ScrollHandle,
+    additions_scroll: ScrollHandle,
+    mapping_drafts: HashMap<MappingKey, MappingDraft>,
     provider: Option<String>,
     model: Option<String>,
     target_mapping: Option<String>,
@@ -80,7 +92,22 @@ impl Preferences {
         let typography = appearance::Typography::new(&settings.appearance, window, cx);
         cx.observe_in(&capabilities, window, |_, _, _, cx| cx.notify())
             .detach();
+        cx.observe_window_activation(window, |view, window, cx| {
+            if window.is_window_active() {
+                view.check_acrylic_support(window, cx);
+            }
+        })
+        .detach();
+        cx.observe_window_appearance(window, |view, window, cx| {
+            view.check_acrylic_support(window, cx);
+        })
+        .detach();
         let entity = cx.weak_entity();
+        let closing = entity.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = closing.update(cx, |view, cx| view.flush_mapping_edits(cx));
+            true
+        });
         let window_id = window.window_handle().window_id();
         let record_keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle().window_id() != window_id {
@@ -111,11 +138,16 @@ impl Preferences {
                 cx.stop_propagation();
             }
         });
+        let acrylic_available = desktop::supports_acrylic(window);
+        let acrylic =
+            crate::appearance::material(window, settings.appearance.material, acrylic_available);
         let mut view = Self {
             store,
             settings,
             commands,
             capabilities,
+            acrylic_available,
+            acrylic,
             focus: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle().tab_stop(true),
@@ -127,6 +159,12 @@ impl Preferences {
             countdown,
             prompt,
             typography,
+            page_scroll: ScrollHandle::new(),
+            providers_scroll: ScrollHandle::new(),
+            models_scroll: ScrollHandle::new(),
+            targets_scroll: ScrollHandle::new(),
+            additions_scroll: ScrollHandle::new(),
+            mapping_drafts: HashMap::new(),
             provider: None,
             model: None,
             target_mapping: None,
@@ -234,8 +272,43 @@ impl Preferences {
         }
     }
 
-    fn change_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn open_config_directory(&mut self, cx: &mut Context<Self>) {
+        let directory = self.store.directory();
+        if let Err(error) =
+            std::fs::create_dir_all(directory).and_then(|()| open::that_detached(directory))
+        {
+            self.error(format!("无法打开配置文件夹（{error}）"), cx);
+        }
+    }
+
+    fn refresh_material(&mut self, window: &Window) {
+        let requested = self.settings.appearance.material;
+        let supported = self.acrylic_available;
+        if self.acrylic != (supported && requested == ai_translator::settings::Material::Acrylic) {
+            self.acrylic = crate::appearance::material(window, requested, supported);
+        }
+    }
+
+    fn check_acrylic_support(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let supported = desktop::supports_acrylic(window);
+        if self.acrylic_available != supported {
+            self.acrylic_available = supported;
+            cx.notify();
+        }
+    }
+
+    fn change_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == page {
+            return;
+        }
+        if self.page == Page::Prompts {
+            self.flush_mapping_edits(cx);
+        }
+        if page == Page::Prompts {
+            self.prepare_mapping_editors(window, cx);
+        }
         self.page = page;
+        self.page_scroll.set_offset(gpui::Point::default());
         self.status = None;
         self.recording = None;
         cx.notify();
@@ -247,16 +320,22 @@ impl Preferences {
             self.focus.focus(window, cx);
             cx.notify();
         } else {
+            self.flush_mapping_edits(cx);
             window.remove_window();
         }
     }
 }
 
 impl Render for Preferences {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_material(window);
         let theme = cx.theme();
         let (bg, border, muted, error) = (
-            theme.background,
+            if self.acrylic {
+                theme.background.opacity(0.86)
+            } else {
+                theme.background
+            },
             theme.border,
             theme.muted_foreground,
             theme.danger,
@@ -290,7 +369,9 @@ impl Render for Preferences {
                             .small()
                             .label(label)
                             .when(page == self.page, |button| button.primary())
-                            .on_click(cx.listener(move |this, _, _, cx| this.change_page(page, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_page(page, window, cx)
+                            }))
                     })),
             )
             .child(
@@ -299,6 +380,7 @@ impl Render for Preferences {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
                     .p_5()
                     .child(match self.page {
                         Page::General => self.general_page(cx).into_any_element(),
@@ -322,17 +404,7 @@ impl Render for Preferences {
                                     .text_color(if failed { error } else { muted })
                                     .child(message)
                             },
-                        ))
-                        .child(
-                            Button::new("quit-app")
-                                .ghost()
-                                .small()
-                                .label("退出应用")
-                                .accessibility_label("退出 AI 翻译器")
-                                .on_click(cx.listener(|this, _, _, _| {
-                                    let _ = this.commands.try_send(Command::Quit);
-                                })),
-                        ),
+                        )),
                 )
             })
             .when(self.editor.is_some(), |view| {

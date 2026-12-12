@@ -9,14 +9,14 @@ use gpui::{Context, Window};
 
 use crate::workflow::Snapshot;
 
-use super::{MenuKind, Probe, Tone};
+use super::{MenuKind, Tone, TranslatorWindow};
 
 enum Response {
     Delta(String),
     Finish(Result<Finish, TranslationError>),
 }
 
-impl Probe {
+impl TranslatorWindow {
     pub(super) fn check_availability(&mut self) {
         self.unavailable = match (self.settings.selected_model(), &self.secrets, &self.client) {
             (None, _, _) => Some("请先在设置中添加服务商和模型".into()),

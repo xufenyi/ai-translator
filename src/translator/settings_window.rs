@@ -1,12 +1,12 @@
 use ai_translator::diagnostics::Event;
-use gpui::{AppContext, Bounds, Context, Window, WindowBounds, WindowOptions, px, size};
+use gpui::{AppContext, Bounds, Context, Styled, Window, WindowBounds, WindowOptions, px, size};
 use gpui_component::Root;
 
 use crate::{desktop, preferences::Preferences, shortcuts};
 
-use super::{Probe, Tone};
+use super::{Tone, TranslatorWindow};
 
-impl Probe {
+impl TranslatorWindow {
     pub(super) fn register_shortcut(&mut self, cx: &mut Context<Self>) {
         let bindings = &self.settings.general.shortcuts;
         let value = bindings.show_window.as_deref();
@@ -75,7 +75,7 @@ impl Probe {
                         settings_test,
                     )
                 });
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
             },
         );
         self.preferences_opening = true;

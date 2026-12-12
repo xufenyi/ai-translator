@@ -1,25 +1,30 @@
 mod layout;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use gpui::{Anchor, Context, Keystroke, PathBuilder, canvas, div, point, prelude::*, px};
+use gpui::{
+    Anchor, Animation, AnimationExt, BoxShadow, Context, Keystroke, PathBuilder, canvas, div,
+    ease_out_quint, point, prelude::*, px,
+};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     menu::{DropdownMenu, PopupMenuItem},
     spinner::Spinner,
 };
+use gpui_kit_assets::IconName;
 
-use super::{MenuKind, Probe};
+use super::{MenuKind, TranslatorWindow};
 
 struct Choice {
     label: String,
+    button_label: String,
     value: String,
     provider: Option<String>,
     selected: bool,
 }
 
-impl Probe {
+impl TranslatorWindow {
     fn choices(&self, kind: MenuKind) -> Vec<Choice> {
         let selection = &self.settings.selection;
         if kind == MenuKind::Model {
@@ -40,6 +45,7 @@ impl Probe {
                             } else {
                                 format!("{} · {}", provider.name, display)
                             },
+                            button_label: display.to_owned(),
                             value: model.name.clone(),
                             provider: Some(provider.id.clone()),
                             selected: selection.provider.as_ref() == Some(&provider.id)
@@ -58,6 +64,7 @@ impl Probe {
             .iter()
             .map(|item| Choice {
                 label: item.name.clone(),
+                button_label: item.name.clone(),
                 value: item.id.clone(),
                 provider: None,
                 selected: item.id == *active,
@@ -75,22 +82,19 @@ impl Probe {
         let title = items
             .iter()
             .find(|item| item.selected)
-            .map(|item| item.label.as_str())
+            .map(|item| item.button_label.as_str())
             .unwrap_or("未配置");
-        let limit = if kind == MenuKind::Model { 17 } else { 14 };
-        let short_title: String = title.chars().take(limit).collect();
-        let trigger = format!(
-            "{label}  {short_title}{}  ▾",
-            if title.chars().count() > limit {
-                "…"
-            } else {
-                ""
-            }
-        );
+        let trigger = if kind == MenuKind::Model {
+            title.to_owned()
+        } else {
+            format!("{label}  {title}")
+        };
         let entity = cx.weak_entity();
         let menu = Button::new(id)
             .small()
+            .max_w(px(216.))
             .label(trigger)
+            .dropdown_caret(true)
             .accessibility_label(format!("{label}，{title}"))
             .tooltip(format!("{label} · {title}"))
             .disabled(items.is_empty())
@@ -122,8 +126,21 @@ impl Probe {
             .countdown
             .and_then(|timer| timer.remaining_fraction(Instant::now()));
         let theme = cx.theme();
-        let ring = theme.primary;
+        let ring = theme.info;
         let track = theme.border;
+        let face = if self.presentation.acrylic {
+            theme.background.opacity(0.87)
+        } else {
+            theme.background
+        };
+        let surface = ButtonCustomVariant::new(cx)
+            .color(ring)
+            .foreground(theme.foreground)
+            .hover_foreground(ring)
+            .hover(ring.opacity(0.20))
+            .active(ring.opacity(0.28));
+        let shadow =
+            BoxShadow::new(px(0.), px(3.), gpui::black().opacity(0.21)).blur_radius(px(10.));
         let tooltip = if active.is_some() {
             "停止翻译"
         } else {
@@ -144,7 +161,7 @@ impl Probe {
         div()
             .id("translate-control")
             .relative()
-            .size(px(52.))
+            .size(px(58.))
             .flex()
             .items_center()
             .justify_center()
@@ -152,6 +169,13 @@ impl Probe {
                 this.hovering_translate = *hovered;
                 cx.notify();
             }))
+            .when(self.hovering_translate && enabled, |view| {
+                view.child(div().absolute().inset_1().rounded_full().with_animation(
+                    "translate-emphasis",
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                    move |halo, progress| halo.bg(ring.opacity(0.16 * progress)),
+                ))
+            })
             .when_some(remaining, |view, progress| {
                 view.child(
                     canvas(
@@ -166,7 +190,7 @@ impl Probe {
                                         / steps as f32
                                         - std::f32::consts::FRAC_PI_2;
                                     let vertex = center
-                                        + point(px(24. * angle.cos()), px(24. * angle.sin()));
+                                        + point(px(27. * angle.cos()), px(27. * angle.sin()));
                                     if index == 0 {
                                         path.move_to(vertex);
                                     } else {
@@ -184,29 +208,52 @@ impl Probe {
                 )
             })
             .child(
-                Button::new("translate")
-                    .primary()
-                    .size(px(40.))
+                div()
+                    .size(px(42.))
                     .rounded_full()
-                    .disabled(!enabled)
-                    .accessibility_label(tooltip)
-                    .tooltip(description)
-                    .when(active.is_some() && !self.hovering_translate, |button| {
-                        button.child(Spinner::new().small().color(theme.primary_foreground))
-                    })
-                    .when(active.is_some() && self.hovering_translate, |button| {
-                        button.label("■")
-                    })
-                    .when(active.is_none(), |button| button.label("▶"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(id) = active {
-                            if this.workflow.active_id() == Some(id) {
-                                this.stop(window, cx);
-                            }
-                        } else {
-                            this.submit(None, window, cx);
-                        }
-                    })),
+                    .bg(face)
+                    .border_1()
+                    .border_color(track)
+                    .shadow(vec![shadow])
+                    .child(
+                        Button::new("translate")
+                            .custom(surface)
+                            .size(px(40.))
+                            .rounded_full()
+                            .disabled(!enabled)
+                            .accessibility_label(tooltip)
+                            .tooltip(description)
+                            .icon(if active.is_some() {
+                                IconName::Square
+                            } else {
+                                IconName::Play
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(id) = active {
+                                    if this.workflow.active_id() == Some(id) {
+                                        this.stop(window, cx);
+                                    }
+                                } else {
+                                    this.submit(None, window, cx);
+                                }
+                            })),
+                    ),
             )
+            .when(active.is_some(), |view| {
+                view.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Spinner::new()
+                                .icon(IconName::LoaderCircle)
+                                .with_size(px(58.))
+                                .color(ring),
+                        ),
+                )
+            })
     }
 }

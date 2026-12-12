@@ -34,7 +34,7 @@ fn provider_edit_keeps_the_key_and_old_preferences_cannot_overwrite_new_values()
             next,
             Some(KeyEdit::Replace {
                 provider: "stable".into(),
-                key: ApiKey::new("phase4-test-key".into()).unwrap(),
+                key: ApiKey::new("provider-test-key".into()).unwrap(),
             }),
         )
         .unwrap();

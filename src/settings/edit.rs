@@ -11,6 +11,8 @@ pub enum KeyEdit {
 pub enum EditError {
     #[error("配置已在另一窗口或进程中修改，请核对后重试")]
     Conflict,
+    #[error("已存在同名的显示名称")]
+    DuplicateMappingName,
     #[error(transparent)]
     Settings(#[from] SettingsError),
     #[error(transparent)]
@@ -20,6 +22,19 @@ pub enum EditError {
 }
 
 impl SettingsStore {
+    pub fn edit_current(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<(), EditError>,
+    ) -> Result<Settings, EditError> {
+        let _lock = storage::exclusive_lock(&self.directory.join("settings.lock"))
+            .map_err(SettingsError::from)?;
+        let mut settings = self.load()?.settings;
+        change(&mut settings)?;
+        settings.repair_selection();
+        self.save_locked(&settings)?;
+        Ok(settings)
+    }
+
     pub fn edit(
         &self,
         expected: &Settings,

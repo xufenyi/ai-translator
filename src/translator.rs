@@ -50,7 +50,7 @@ enum Tone {
     Error,
 }
 
-pub(crate) struct Probe {
+pub(crate) struct TranslatorWindow {
     source: Entity<TextareaState>,
     output: Entity<TextareaState>,
     desktop: Desktop,
@@ -82,7 +82,7 @@ pub(crate) struct Probe {
     timings: presentation::Timings,
 }
 
-impl Probe {
+impl TranslatorWindow {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>, startup: Startup) -> Self {
         let Startup {
             store,

@@ -14,7 +14,7 @@ use gpui_component::{
 
 use super::Preferences;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum MappingKind {
     Target,
     Addition,
@@ -28,7 +28,7 @@ impl MappingKind {
         }
     }
 
-    fn items_mut(self, settings: &mut Settings) -> &mut Vec<Mapping> {
+    pub(super) fn items_mut(self, settings: &mut Settings) -> &mut Vec<Mapping> {
         match self {
             Self::Target => &mut settings.target_languages,
             Self::Addition => &mut settings.additions,
@@ -77,7 +77,6 @@ pub(super) enum Editor {
     },
     Mapping {
         kind: MappingKind,
-        id: Option<String>,
         name: Entity<InputState>,
         value: Entity<TextareaState>,
     },
@@ -120,6 +119,8 @@ impl Preferences {
                 *selection = items.first().map(|item| item.id.clone());
             }
         }
+        self.mapping_drafts
+            .retain(|(kind, id), _| kind.items(&self.settings).iter().any(|item| &item.id == id));
     }
 
     pub(super) fn selected_provider(&self) -> Option<&Provider> {
@@ -217,35 +218,13 @@ impl Preferences {
     pub(super) fn mapping_form(
         &mut self,
         kind: MappingKind,
-        id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind == MappingKind::Addition && id.as_deref() == Some("none") {
-            return;
-        }
-        let selected = id.as_ref().and_then(|id| {
-            kind.items(&self.settings)
-                .iter()
-                .find(|item| &item.id == id)
-        });
-        if id.is_some() && selected.is_none() {
-            return;
-        }
         let editor = Editor::Mapping {
             kind,
-            id,
-            name: input(
-                window,
-                cx,
-                selected.map_or("", |item| &item.name),
-                "下拉菜单中的名称",
-            ),
-            value: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .default_value(selected.map_or("", |item| item.value.as_str()).to_owned())
-                    .placeholder("插入提示词的内容")
-            }),
+            name: input(window, cx, "", "下拉菜单中的名称"),
+            value: cx.new(|cx| TextareaState::new(window, cx).placeholder("插入提示词的内容")),
         };
         self.open_editor(editor, window, cx);
     }
@@ -309,6 +288,7 @@ impl Preferences {
                 None => {}
             }
             self.repair_lists();
+            self.prepare_mapping_editors(window, cx);
             self.focus.focus(window, cx);
         }
     }
@@ -406,14 +386,8 @@ impl Preferences {
                     .child(field("显示别名", alias)),
                 false,
             ),
-            Editor::Mapping {
-                id, name, value, ..
-            } => (
-                if id.is_some() {
-                    "编辑变量映射"
-                } else {
-                    "添加变量映射"
-                },
+            Editor::Mapping { name, value, .. } => (
+                "添加变量映射",
                 div()
                     .flex()
                     .flex_col()
@@ -679,41 +653,26 @@ impl Editor {
                 }
                 Ok((None, Some(Selection::Model(name))))
             }
-            Self::Mapping {
-                kind,
-                id,
-                name,
-                value,
-            } => {
+            Self::Mapping { kind, name, value } => {
                 let name = label(name, cx, "请填写映射的显示名称")?;
                 let value = value.read(cx).value().trim().to_owned();
                 if value.is_empty() {
                     return Err("请填写映射的替换内容".into());
                 }
                 let items = kind.items_mut(settings);
-                if items.iter().any(|item| {
-                    Some(&item.id) != id.as_ref() && item.name.to_lowercase() == name.to_lowercase()
-                }) {
+                if items
+                    .iter()
+                    .any(|item| item.name.to_lowercase() == name.to_lowercase())
+                {
                     return Err("该列表已有同名映射".into());
                 }
-                let selection = if let Some(id) = id {
-                    let item = items
-                        .iter_mut()
-                        .find(|item| &item.id == id)
-                        .ok_or("该映射已不存在")?;
-                    item.name = name;
-                    item.value = value;
-                    id.clone()
-                } else {
-                    let id = new_id()?;
-                    items.push(Mapping {
-                        id: id.clone(),
-                        name,
-                        value,
-                    });
-                    id
-                };
-                Ok((None, Some(Selection::Mapping(*kind, selection))))
+                let id = new_id()?;
+                items.push(Mapping {
+                    id: id.clone(),
+                    name,
+                    value,
+                });
+                Ok((None, Some(Selection::Mapping(*kind, id))))
             }
             Self::Delete { item, .. } => {
                 let key = match item {

@@ -12,7 +12,9 @@ getrandom = "0.4"
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui-component = "=0.13.0"
+gpui-kit-assets = "=0.13.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+open = "5.4.5"
 raw-window-handle = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde = { version = "1", features = ["derive"] }

@@ -3,8 +3,8 @@
 mod appearance;
 mod desktop;
 mod preferences;
-mod probe;
 mod shortcuts;
+mod translator;
 mod workflow;
 
 use ai_translator::settings::{Settings, SettingsStore};
@@ -89,7 +89,8 @@ fn main() {
         settings = Settings::default();
         notice = None;
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
+    app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         shortcuts::bind_editor_navigation(cx);
         if !shortcuts::rebind(&settings.general.shortcuts, cx) {
@@ -121,10 +122,10 @@ fn main() {
             move |window, cx| {
                 window.set_window_title("AI 翻译器");
                 let view = cx.new(|cx| {
-                    probe::Probe::new(
+                    translator::TranslatorWindow::new(
                         window,
                         cx,
-                        probe::Startup {
+                        translator::Startup {
                             store: store.ok(),
                             settings,
                             notice,

@@ -1,7 +1,15 @@
 use std::time::Duration;
 
-use ai_translator::{diagnostics::LOG_FILE, secrets::SecretStore, settings::SETTINGS_FILE};
-use gpui::{Context, Keystroke, Window};
+use ai_translator::{
+    diagnostics::LOG_FILE,
+    secrets::SecretStore,
+    settings::{Mapping, Model, SETTINGS_FILE},
+};
+use gpui::{
+    App, Context, Keystroke, PlatformInput, ScrollDelta, ScrollEvent, ScrollHandle, Window, point,
+    px,
+};
+use gpui_kit_assets::IconName;
 
 use crate::shortcuts::Kind;
 
@@ -17,6 +25,18 @@ impl Preferences {
                 .timer(Duration::from_millis(300))
                 .await;
             cx.update(|window, cx| {
+                for icon in [
+                    IconName::Check,
+                    IconName::LoaderCircle,
+                    IconName::Play,
+                    IconName::Square,
+                ] {
+                    let path = icon.path();
+                    assert!(
+                        cx.asset_source().load(&path).unwrap().is_some(),
+                        "missing {path}"
+                    );
+                }
                 entity
                     .update(cx, |view, cx| {
                         view.typography
@@ -68,7 +88,7 @@ impl Preferences {
                         assert!(view.recording.is_none());
                         view.set_diagnostics(true, cx);
                         assert!(view.store.directory().join(LOG_FILE).is_file());
-                        view.change_page(Page::Models, cx);
+                        view.change_page(Page::Models, window, cx);
                         view.provider_form(None, window, cx);
                         let Some(Editor::Provider { name, url, key, .. }) = &view.editor else {
                             panic!("provider form")
@@ -120,7 +140,7 @@ impl Preferences {
                                 .unwrap()
                                 .contains("mock-settings-key")
                         );
-                        view.change_page(Page::Prompts, cx);
+                        view.change_page(Page::Prompts, window, cx);
                     })
                     .expect("settings view");
             })
@@ -144,7 +164,7 @@ impl Preferences {
                             .update(cx, |input, cx| input.set_value(template, window, cx));
                         view.save_prompt(cx);
                         assert!(view.settings.prompt_template.ends_with("保持术语一致。"));
-                        view.mapping_form(MappingKind::Addition, None, window, cx);
+                        view.mapping_form(MappingKind::Addition, window, cx);
                         let Some(Editor::Mapping { name, value, .. }) = &view.editor else {
                             panic!("mapping form")
                         };
@@ -163,6 +183,14 @@ impl Preferences {
                                 .iter()
                                 .any(|item| item.id == "none" && item.value.is_empty())
                         );
+                        let id = view.addition_mapping.clone().expect("selected addition");
+                        let draft = &view.mapping_drafts[&(MappingKind::Addition, id)];
+                        draft
+                            .name
+                            .update(cx, |input, cx| input.replace_all("精简语气", window, cx));
+                        draft.value.update(cx, |input, cx| {
+                            input.replace_all("译文简洁自然。", window, cx)
+                        });
                         view.set_diagnostics(false, cx);
                         assert!(!view.store.directory().join(LOG_FILE).exists());
                         assert!(
@@ -177,6 +205,108 @@ impl Preferences {
                         );
                     })
                     .expect("settings view");
+            })
+            .expect("settings window");
+
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            cx.update(|window, cx| {
+                entity
+                    .update(cx, |view, cx| {
+                        let saved = view.store.load().unwrap().settings;
+                        let added = saved
+                            .additions
+                            .iter()
+                            .find(|item| item.name == "精简语气")
+                            .expect("inline name was saved");
+                        assert_eq!(added.value, "译文简洁自然。");
+                        let draft =
+                            &view.mapping_drafts[&(MappingKind::Addition, added.id.clone())];
+                        draft.value.update(cx, |input, cx| {
+                            input.replace_all("保留术语，译文简洁。", window, cx)
+                        });
+                    })
+                    .expect("settings view");
+            })
+            .expect("settings window");
+            cx.background_executor()
+                .timer(Duration::from_millis(30))
+                .await;
+            cx.update(|window, cx| {
+                entity
+                    .update(cx, |view, cx| {
+                        let id = view.addition_mapping.clone().expect("selected addition");
+                        view.select_mapping(MappingKind::Addition, "none".to_owned(), window, cx);
+                        assert!(
+                            !view
+                                .mapping_drafts
+                                .contains_key(&(MappingKind::Addition, "none".to_owned()))
+                        );
+                        let saved = view.store.load().unwrap().settings;
+                        assert_eq!(
+                            saved
+                                .additions
+                                .iter()
+                                .find(|item| item.id == id)
+                                .unwrap()
+                                .value,
+                            "保留术语，译文简洁。"
+                        );
+                        assert!(
+                            saved
+                                .additions
+                                .iter()
+                                .find(|item| item.id == "none")
+                                .unwrap()
+                                .value
+                                .is_empty()
+                        );
+                        view.settings
+                            .target_languages
+                            .extend((0..25).map(|index| Mapping {
+                                id: format!("smoke-language-{index}"),
+                                name: format!("测试语言 {index}"),
+                                value: format!("Language {index}"),
+                            }));
+                        view.settings.providers[0]
+                            .models
+                            .extend((0..25).map(|index| Model {
+                                name: format!("local-model-{index}"),
+                                alias: None,
+                            }));
+                        cx.notify();
+                    })
+                    .expect("settings view");
+            })
+            .expect("settings window");
+
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            cx.update(|window, cx| {
+                let (list, page) = entity
+                    .update(cx, |view, _| {
+                        (view.targets_scroll.clone(), view.page_scroll.clone())
+                    })
+                    .expect("settings view");
+                assert_list_scroll(&list, &page, window, cx);
+                entity
+                    .update(cx, |view, cx| view.change_page(Page::Models, window, cx))
+                    .expect("settings view");
+            })
+            .expect("settings window");
+
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            cx.update(|window, cx| {
+                let (list, page) = entity
+                    .update(cx, |view, _| {
+                        (view.models_scroll.clone(), view.page_scroll.clone())
+                    })
+                    .expect("settings view");
+                assert_list_scroll(&list, &page, window, cx);
                 println!("Settings smoke test passed");
                 cx.quit();
             })
@@ -184,4 +314,22 @@ impl Preferences {
         })
         .detach();
     }
+}
+
+fn assert_list_scroll(list: &ScrollHandle, page: &ScrollHandle, window: &mut Window, cx: &mut App) {
+    let visible = list.bounds().intersect(&page.bounds());
+    assert!(visible.size.height > px(0.), "list is visible");
+    assert!(list.max_offset().y > px(0.), "list has hidden rows");
+    let list_start = list.offset().y;
+    let page_start = page.offset().y;
+    window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position: visible.center(),
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        }),
+        cx,
+    );
+    assert!(list.offset().y < list_start, "wheel scrolled the list");
+    assert_eq!(page.offset().y, page_start, "wheel left the page in place");
 }

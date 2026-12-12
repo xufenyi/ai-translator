@@ -9,7 +9,9 @@ use gpui_component::{
     checkbox::Checkbox,
     input::{Input, Textarea},
     menu::{ContextMenuExt, PopupMenuItem},
+    scroll::ScrollableElement,
 };
+use gpui_kit_assets::IconName;
 
 use crate::{
     desktop::Command,
@@ -19,6 +21,7 @@ use crate::{
 use super::{
     Preferences,
     forms::{Delete, MappingKind},
+    mappings::scroll_list,
 };
 
 impl Preferences {
@@ -98,6 +101,13 @@ impl Preferences {
                     .flex_col()
                     .gap_3()
                     .child(section("剪贴板与诊断"))
+                    .child(
+                        Button::new("open-config-directory")
+                            .icon(IconName::FolderOpen)
+                            .label("打开配置文件夹")
+                            .small()
+                            .on_click(cx.listener(|view, _, _, cx| view.open_config_directory(cx))),
+                    )
                     .child(
                         Checkbox::new("watch-clipboard")
                             .label("显示剪贴板建议")
@@ -342,14 +352,7 @@ impl Preferences {
                     .gap_3()
                     .child(section("服务商"))
                     .child(
-                        div()
-                            .id("providers-list")
-                            .h(px(350.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(border)
-                            .rounded_md()
-                            .p_2()
+                        scroll_list("providers-list", px(350.), &self.providers_scroll, border)
                             .when(self.settings.providers.is_empty(), |list| {
                                 list.child(
                                     div().text_sm().text_color(muted).child("尚未添加服务商"),
@@ -361,6 +364,7 @@ impl Preferences {
                                 let entity = cx.weak_entity();
                                 Button::new(gpui::SharedString::from(format!("provider-{id}")))
                                     .w_full()
+                                    .flex_none()
                                     .justify_start()
                                     .ghost()
                                     .label(provider.name.clone())
@@ -410,7 +414,8 @@ impl Preferences {
                                             ),
                                         )
                                     })
-                            })),
+                            }))
+                            .vertical_scrollbar(&self.providers_scroll),
                     )
                     .child(
                         div()
@@ -456,14 +461,7 @@ impl Preferences {
                     .gap_3()
                     .child(section("模型"))
                     .child(
-                        div()
-                            .id("models-list")
-                            .h(px(350.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(border)
-                            .rounded_md()
-                            .p_2()
+                        scroll_list("models-list", px(350.), &self.models_scroll, border)
                             .when(provider.is_none(), |list| {
                                 list.child(div().text_sm().text_color(muted).child("请选择服务商"))
                             })
@@ -488,6 +486,7 @@ impl Preferences {
                                             "model-{name}"
                                         )))
                                         .w_full()
+                                        .flex_none()
                                         .justify_start()
                                         .ghost()
                                         .label(model.display_name().to_owned())
@@ -510,7 +509,8 @@ impl Preferences {
                                             },
                                         ))
                                     }),
-                            ),
+                            )
+                            .vertical_scrollbar(&self.models_scroll),
                     )
                     .child(
                         div()
@@ -604,123 +604,6 @@ impl Preferences {
         let mut settings = self.settings.clone();
         settings.prompt_template = value.to_string();
         self.apply(settings, None, cx);
-    }
-
-    fn mapping_panel(&self, kind: MappingKind, cx: &Context<Self>) -> impl IntoElement {
-        let items = kind.items(&self.settings);
-        let selected = match kind {
-            MappingKind::Target => self.target_mapping.as_ref(),
-            MappingKind::Addition => self.addition_mapping.as_ref(),
-        };
-        let current = items.iter().find(|item| Some(&item.id) == selected);
-        let editable =
-            current.is_some_and(|item| kind != MappingKind::Addition || item.id != "none");
-        let removable = current.is_some_and(|item| kind.removable(&item.id, &self.settings));
-        let edit_id = selected.cloned();
-        let delete_id = selected.cloned();
-        let theme = cx.theme();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section(kind.label()))
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(
-                        div()
-                            .id((kind.label(), 4u32))
-                            .w(px(200.))
-                            .h(px(145.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded_md()
-                            .p_1()
-                            .children(items.iter().map(|item| {
-                                let id = item.id.clone();
-                                Button::new(gpui::SharedString::from(format!(
-                                    "{}-{id}",
-                                    kind.label()
-                                )))
-                                .w_full()
-                                .justify_start()
-                                .ghost()
-                                .label(item.name.clone())
-                                .when(Some(&id) == selected, |row| row.secondary())
-                                .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, window, cx| {
-                                        match kind {
-                                            MappingKind::Target => {
-                                                this.target_mapping = Some(id.clone())
-                                            }
-                                            MappingKind::Addition => {
-                                                this.addition_mapping = Some(id.clone())
-                                            }
-                                        }
-                                        if event.click_count() == 2 {
-                                            this.mapping_form(kind, Some(id.clone()), window, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id((kind.label(), 5u32))
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(145.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded_md()
-                            .p_3()
-                            .child(current.map(|item| item.value.clone()).unwrap_or_default()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new((kind.label(), 6u32))
-                            .small()
-                            .label("添加")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.mapping_form(kind, None, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new((kind.label(), 7u32))
-                            .small()
-                            .label("编辑")
-                            .disabled(!editable)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.mapping_form(kind, edit_id.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new((kind.label(), 8u32))
-                            .small()
-                            .label("删除")
-                            .disabled(!removable)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(id) = &delete_id {
-                                    this.request_delete(
-                                        Delete::Mapping {
-                                            kind,
-                                            id: id.clone(),
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })),
-                    ),
-            )
     }
 }
 

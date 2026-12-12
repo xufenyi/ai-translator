@@ -31,7 +31,7 @@ sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev \
 
 ```sh
 cargo run --locked -- --smoke-test
-cargo test --locked --test phase3_desktop -- --ignored --nocapture
+cargo test --locked --test translation_window -- --ignored --nocapture
 ```
 
 `--desktop-smoke-test` 会额外检查托盘注册、可用平台的热键注册与注销，以及置顶请求。该检查不替代实际按键、托盘点击和中文输入法测试。
@@ -56,20 +56,20 @@ gdbus introspect --session --dest org.freedesktop.portal.Desktop \
 1. 在“通用设置”录入快捷键，尝试与另一项重复的组合，确认列表提示冲突。把全局呼出设为“无”后尝试原组合，再从托盘打开设置并重启应用检查状态。Wayland 的授权或拒绝会显示在全局呼出这一行。
 2. 调整自动提交计时、剪贴板建议和启动选项。登录项分别通过 Windows 当前用户 Run 注册表、macOS LaunchAgents 和 Linux XDG Autostart 管理。固定程序路径后再开启登录自启，由实际登录会话验收。关掉“启动时显示主窗口”且没有可确认的恢复入口时，应用会显示主窗口。
 3. 在“模型管理”添加服务商和模型。服务商可用右键或双击编辑，模型可用双击编辑。服务商改名后仍使用原来的 Key，Key 输入框留空时保留已设置的值。删除服务商会在确认后移除其模型和 Key。
-4. 在“提示词管理”保存模板及两类变量映射。检查无效模板的报错，以及附加要求中的“无”保持空值。保存后，主窗口的可选模型和映射立即刷新。
+4. 在“提示词管理”保存模板。选中映射后，可直接编辑右侧的显示名称和替换内容。有效修改在停止输入后自动保存，主窗口随即刷新。“无”始终采用空值。
 5. 开启诊断后检查配置目录的 `diagnostics.log`，关闭时文件会被删除。日志记录时间与固定事件类型，以及可用时的 HTTP 状态码。
 
 设置冒烟测试打开真实窗口，使用独立临时目录和模拟登录项。
 
 ```sh
-cargo test --locked --test phase4 -- --ignored --nocapture
+cargo test --locked --test preferences -- --ignored --nocapture
 ```
 
 ## 外观、字体和导航
 
-在“通用设置”的“外观与字体”可切换亚克力和实色，并分别选择界面、原文和译文的字体和字号。原文和译文默认跟随界面。迁移到字体尚未安装的系统时，应用用默认字体显示，配置保留原字体名。系统关闭透明效果或使用高对比度时，窗口采用实色。Linux 当前采用实色，Wayland 的窗口位置由合成器管理。
+在“通用设置”的“外观与字体”可为主窗口和设置窗口切换亚克力和实色，并分别选择界面、原文和译文的字体和字号。原文和译文默认跟随界面。迁移到字体尚未安装的系统时，应用用默认字体显示，配置保留原字体名。系统关闭透明效果或使用高对比度时，窗口采用实色。Linux 当前采用实色，Wayland 的窗口位置由合成器管理。
 
-主窗口从托盘或快捷键呼出后将焦点放回原文。可用 Tab 和 Shift+Tab 切换焦点，用 Enter 或空格操作聚焦按钮。普通 Enter 在原文框内换行。需要结束后台进程时，可从托盘或设置窗口选择“退出应用”。
+主窗口从托盘或快捷键呼出后将焦点放回原文。可用 Tab 和 Shift+Tab 切换焦点，用 Enter 或空格操作聚焦按钮。普通 Enter 在原文框内换行。需要结束后台进程时，可从托盘选择“退出”。
 
 把自己的正方形 PNG 保存为 `assets/icon.png` 即可替换图标。重新构建后，托盘和发布包会使用这个文件。
 
@@ -84,7 +84,7 @@ cargo run --locked -- --check-config
 
 ### 配置与服务商
 
-Windows 使用 `%LOCALAPPDATA%\AITranslator`，macOS 使用 `~/Library/Application Support/AITranslator`，Linux 使用 `~/.aitranslator`。配置文件为 `settings.json`。缺失字段采用默认值，快捷键的显式 `null` 表示“无”。读到损坏的 JSON 时先使用默认值。显式保存前保留原始损坏文件。出厂配置包含目标语言与附加要求映射，服务商和模型列表为空。
+在“通用设置”点击“打开配置文件夹”即可打开当前目录。Windows 使用 `%LOCALAPPDATA%\AITranslator`，macOS 使用 `~/Library/Application Support/AITranslator`，Linux 使用 `~/.aitranslator`。配置文件为 `settings.json`。缺失字段采用默认值，快捷键的显式 `null` 表示“无”。读到损坏的 JSON 时先使用默认值。显式保存前保留原始损坏文件。出厂配置包含目标语言与附加要求映射，服务商和模型列表为空。
 
 可把以下示例保存到单独目录的 `settings.json`，然后运行 `--check-config` 检查读取结果。示例网址用于说明格式。
 
@@ -105,7 +105,7 @@ Windows 使用 `%LOCALAPPDATA%\AITranslator`，macOS 使用 `~/Library/Applicati
 
 - `base_url` 可填写到 `/v1` 等基址，或填写完整的 `/responses` 或 `/chat/completions` 端点。接口与完整端点必须匹配。使用 HTTPS，本机回环服务可用 HTTP。请求拒绝带用户信息、查询参数或片段的网址，以及 HTTP 重定向。
 - 服务商 ID 用于关联 API Key。服务商名称忽略大小写去重，每个服务商内的 API 模型名保留大小写并按完整名称去重。同名条目保留首个合法值。服务商和模型按显示名称降序排列，模型别名可重复。选中的模型保存在 `selection.model`，值为 API 模型名。
-- 应用可读取第二阶段的版本 1 配置，并把选中的模型 ID 换为 API 模型名。主窗口保存选项时写出版本 2，也可执行 `cargo run --locked -- --upgrade-config` 显式保存。已配置可用的 API Key 时，可用 `--check-connection` 发送一次简短合成文本来验证服务。
+- 应用可读取版本 1 配置，并把选中的模型 ID 换为 API 模型名。主窗口保存选项时写出版本 2，也可执行 `cargo run --locked -- --upgrade-config` 显式保存。已配置可用的 API Key 时，可用 `--check-connection` 发送一次简短合成文本来验证服务。
 - `protocol` 支持 `responses` 和 `chat_completions`。默认优化方案为 `generic`，默认不增加厂商专用字段。选择厂商策略并显式启用 `optimize` 时，才应用适配参数。仅在 HTTP 400 或 422 明确拒绝该参数时回退一次。
 - API Key 放在使用 XChaCha20-Poly1305 加密的 `apikey.enc`，本地随机加密材料放在同目录的 `apikey.key`。两个文件应受当前用户目录的权限保护。复制整个配置目录会包含两者，不适合用于分享或提交。
 - 模板校验要求 `{{target_language}}`、`{{addition}}` 和 `{{input}}` 各一次。两对翻译标签依次出现，第二对包住 `{{input}}`。校验只分析模板，替换值按原文插入。
@@ -116,10 +116,10 @@ Windows 使用 `%LOCALAPPDATA%\AITranslator`，macOS 使用 `~/Library/Applicati
 在原仓库运行以下命令，把 ZIP 带到目标系统。解压目录可直接运行 `cargo run --locked`。
 
 ```sh
-git archive --format=zip --prefix=ai-translator/ -o ai-translator-phase5.zip HEAD
+git archive --format=zip --prefix=ai-translator/ -o ai-translator-source.zip HEAD
 ```
 
-归档包含源码、锁文件、工具链版本和本说明。原始设计和回应文档保留在原工作区。
+归档包含源码、锁文件、工具链版本和本说明。
 
 ## 构建发布包
 
@@ -145,5 +145,5 @@ Windows 可执行文件使用 Visual C++ v14 运行库。 [Microsoft 运行库�
 
 ```sh
 cargo run --release --locked -- --smoke-test
-cargo test --release --locked --test phase3_desktop -- --ignored --nocapture
+cargo test --release --locked --test translation_window -- --ignored --nocapture
 ```
