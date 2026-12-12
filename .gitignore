@@ -4,6 +4,7 @@
 /ai-translator-*.zip
 /ai-translator-*.tar.gz
 /apikey.enc
+/apikey.txt
 /apikey.key
 /apikey.lock
 /settings.json

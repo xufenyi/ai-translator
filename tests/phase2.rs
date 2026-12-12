@@ -100,17 +100,69 @@ fn keeps_corrupt_file_until_explicit_save_and_protects_future_config() {
     assert_eq!(fs::read_to_string(backup.path()).unwrap(), "{ incomplete");
     assert!(store.load().unwrap().notices.is_empty());
 
-    let newer = "{\"version\":2,\"future\":true}";
+    let newer = "{\"version\":3,\"future\":true}";
     fs::write(&path, newer).unwrap();
     assert!(matches!(
         store.load(),
-        Err(SettingsError::UnsupportedVersion(2))
+        Err(SettingsError::UnsupportedVersion(3))
     ));
     assert!(matches!(
         store.save(&loaded.settings),
-        Err(SettingsError::UnsupportedVersion(2))
+        Err(SettingsError::UnsupportedVersion(3))
     ));
     assert_eq!(fs::read_to_string(path).unwrap(), newer);
+}
+
+#[test]
+fn upgrades_model_selection_and_sorts_and_deduplicates_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let store = SettingsStore::new(directory.path());
+    let document = json!({
+        "version": 1,
+        "providers": [
+            {"id":"a", "name":"Acme", "base_url":"https://example.test/v1", "models":[
+                {"id":"keep/me.1", "name":" org/Name.1 ", "alias":"Alpha"},
+                {"name":"org/name.1", "alias":"Alpha"},
+                {"name":"third", "alias":"Zulu"},
+                {"name":"org/Name.1", "alias":"Duplicate"}
+            ]},
+            {"id":"z", "name":"Zulu", "base_url":"https://example.test/v1", "models":[
+                {"id":"keep/me.1", "name":"different"}
+            ]},
+            {"id":"duplicate-provider","name":" ACME ","base_url":"https://example.test/v1"}
+        ],
+        "selection":{"provider":"a","model":"keep/me.1"}
+    });
+    fs::write(&path, document.to_string()).unwrap();
+    let loaded = store.load().unwrap();
+    let settings = loaded.settings;
+    assert_eq!(
+        settings
+            .providers
+            .iter()
+            .map(|provider| provider.id.as_str())
+            .collect::<Vec<_>>(),
+        ["z", "a"]
+    );
+    let (provider, model) = settings.selected_model().unwrap();
+    assert_eq!(provider.id, "a");
+    assert_eq!(model.name, "org/Name.1");
+    assert_eq!(
+        provider
+            .models
+            .iter()
+            .map(|model| model.name.as_str())
+            .collect::<Vec<_>>(),
+        ["third", "org/Name.1", "org/name.1"]
+    );
+    store.update(|_| {}).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["selection"]["model"], "org/Name.1");
+    assert_eq!(saved["providers"][1]["id"], "a");
+    assert!(saved["providers"][1]["models"][0].get("id").is_none());
+    assert_eq!(store.load().unwrap().settings, settings);
 }
 
 #[test]
@@ -556,7 +608,6 @@ fn configured(base_url: String, protocol: Protocol, optimization: Optimization) 
         optimization,
         optimize: true,
         models: vec![Model {
-            id: "model".into(),
             name: "qwen3.5-plus".into(),
             alias: None,
         }],

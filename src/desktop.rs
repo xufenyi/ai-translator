@@ -1,7 +1,7 @@
 mod window;
 
 use async_channel::Sender;
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::*};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::{
@@ -10,6 +10,9 @@ use tray_icon::{
 };
 
 pub(crate) use window::{clipboard_version, hide, set_top, show, start_drag, supports_top};
+
+pub(crate) const SUPPORTS_CLIPBOARD_VERSION: bool =
+    cfg!(any(target_os = "windows", target_os = "macos"));
 
 #[derive(Clone, Copy)]
 pub(crate) enum Command {
@@ -23,14 +26,19 @@ pub(crate) struct Desktop {
     tray_pin: CheckMenuItem,
     tray_status: String,
     manager: Option<GlobalHotKeyManager>,
-    hotkey: HotKey,
+    hotkey: Option<HotKey>,
     registered: bool,
     hotkey_status: String,
     backend: &'static str,
 }
 
 impl Desktop {
-    pub(crate) fn new(window: &Window, commands: Sender<Command>, smoke_test: bool) -> Self {
+    pub(crate) fn new(
+        window: &Window,
+        commands: Sender<Command>,
+        smoke_test: bool,
+        shortcut: Option<&str>,
+    ) -> Self {
         let backend = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Win32(_)) => "Windows",
             Ok(RawWindowHandle::AppKit(_)) => "macOS",
@@ -38,13 +46,8 @@ impl Desktop {
             Ok(RawWindowHandle::Wayland(_)) => "Linux · Wayland",
             _ => "未知窗口后端",
         };
-        let modifiers = Modifiers::CONTROL
-            | if cfg!(target_os = "macos") {
-                Modifiers::SHIFT
-            } else {
-                Modifiers::ALT
-            };
-        let hotkey = HotKey::new(Some(modifiers), Code::Space);
+        let hotkey =
+            shortcut.and_then(|shortcut| shortcut.replace('-', "+").parse::<HotKey>().ok());
         let tray_pin = CheckMenuItem::new("窗口置顶", supports_top(window), false, None);
 
         let (tray, tray_status) = if smoke_test {
@@ -66,7 +69,7 @@ impl Desktop {
             (None, "冒烟测试".into())
         } else if backend == "Linux · Wayland" {
             (None, "需桌面 Portal，使用托盘或任务切换".into())
-        } else {
+        } else if let Some(hotkey) = hotkey {
             match GlobalHotKeyManager::new() {
                 Ok(manager) => {
                     let id = hotkey.id();
@@ -79,6 +82,16 @@ impl Desktop {
                 }
                 Err(error) => (None, format!("不可用（{error}）")),
             }
+        } else {
+            (
+                None,
+                if shortcut.is_some() {
+                    "格式无效"
+                } else {
+                    "无"
+                }
+                .into(),
+            )
         };
         let mut desktop = Self {
             tray,
@@ -95,26 +108,25 @@ impl Desktop {
     }
 
     pub(crate) fn set_hotkey(&mut self, enable: bool) {
-        let Some(manager) = &self.manager else { return };
+        let (Some(manager), Some(hotkey)) = (&self.manager, self.hotkey) else {
+            return;
+        };
         if enable == self.registered {
             return;
         }
         let result = if enable {
-            manager.register(self.hotkey)
+            manager.register(hotkey)
         } else {
-            manager.unregister(self.hotkey)
+            manager.unregister(hotkey)
         };
         match result {
             Ok(()) => {
                 self.registered = enable;
-                self.hotkey_status = if !enable {
-                    "无"
-                } else if cfg!(target_os = "macos") {
-                    "Control + Shift + Space"
+                self.hotkey_status = if enable {
+                    hotkey.to_string()
                 } else {
-                    "Ctrl + Alt + Space"
-                }
-                .into();
+                    "无".into()
+                };
             }
             Err(error) => {
                 let action = if enable {

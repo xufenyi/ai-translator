@@ -63,7 +63,7 @@ pub enum HttpFailure {
 pub enum TranslationError {
     #[error("请先选择可用的服务商和模型")]
     NoModel,
-    #[error("当前模型的名称或 ID 无效")]
+    #[error("当前模型的名称无效")]
     InvalidModel,
     #[error("请先选择目标语言和附加要求")]
     NoMapping,
@@ -187,6 +187,7 @@ impl Default for Timeouts {
 }
 
 /// Stream translations on a Tokio runtime with I/O and time enabled.
+#[derive(Clone)]
 pub struct TranslationClient {
     remote: Client,
     loopback: Client,

@@ -8,7 +8,7 @@ type Object = Map<String, Value>;
 pub(super) fn read(document: &Object) -> Result<LoadedSettings, SettingsError> {
     let mut result = Settings::default();
     let mut notices = Vec::new();
-    let version: u64 = field(document, "version", VERSION, &mut notices);
+    let version: u64 = field(document, "version", 1, &mut notices);
     check_version(version)?;
 
     if let Some(general) = object_field(document, "general", &mut notices) {
@@ -66,6 +66,11 @@ pub(super) fn read(document: &Object) -> Result<LoadedSettings, SettingsError> {
             ),
         };
     }
+    if version < VERSION
+        && let Some(name) = legacy_model_name(document, &result)
+    {
+        result.selection.model = Some(name);
+    }
     let selection = result.selection.clone();
     result.repair_selection();
     if result.selection != selection {
@@ -75,6 +80,29 @@ pub(super) fn read(document: &Object) -> Result<LoadedSettings, SettingsError> {
         settings: result,
         notices,
     })
+}
+
+fn legacy_model_name(document: &Object, settings: &Settings) -> Option<String> {
+    let provider_id = settings.selection.provider.as_deref()?;
+    let model_id = settings.selection.model.as_deref()?;
+    let provider = settings
+        .providers
+        .iter()
+        .find(|item| item.id == provider_id)?;
+    let raw_provider = document
+        .get("providers")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|item| required_string(item, "id").as_deref() == Some(provider_id))?;
+    raw_provider
+        .get("models")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|item| required_string(item, "id").as_deref() == Some(model_id))
+        .filter_map(|item| required_string(item, "name"))
+        .find(|name| provider.models.iter().any(|item| &item.name == name))
 }
 
 fn field<T: DeserializeOwned>(
@@ -224,7 +252,6 @@ fn read_providers(items: &[Value], notices: &mut Vec<RecoveryNotice>) -> Vec<Pro
 }
 
 fn read_models(items: &[Value], notices: &mut Vec<RecoveryNotice>) -> Vec<Model> {
-    let mut names = UniqueNames::default();
     let mut api_names = HashSet::new();
     items
         .iter()
@@ -233,19 +260,14 @@ fn read_models(items: &[Value], notices: &mut Vec<RecoveryNotice>) -> Vec<Model>
             let result = value.as_object().and_then(|object| {
                 let alias: Option<String> = field(object, "alias", None, notices);
                 let model = Model {
-                    id: required_string(object, "id")?,
                     name: required_string(object, "name")?,
                     alias: alias
                         .map(|alias| alias.trim().to_owned())
                         .filter(|alias| !alias.is_empty()),
                 };
-                if !valid_model(&model)
-                    || api_names.contains(&model.name)
-                    || !names.insert(&model.id, model.display_name())
-                {
+                if !valid_model(&model) || !api_names.insert(model.name.clone()) {
                     return None;
                 }
-                api_names.insert(model.name.clone());
                 Some(model)
             });
             if result.is_none() {

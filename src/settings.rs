@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub const SETTINGS_FILE: &str = "settings.json";
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 const NO_ADDITION: &str = "none";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -85,7 +85,6 @@ pub struct Provider {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Model {
-    pub id: String,
     pub name: String,
     #[serde(default)]
     pub alias: Option<String>,
@@ -184,7 +183,7 @@ impl Settings {
         let model = provider
             .models
             .iter()
-            .find(|model| Some(&model.id) == self.selection.model.as_ref())?;
+            .find(|model| Some(&model.name) == self.selection.model.as_ref())?;
         Some((provider, model))
     }
 
@@ -201,6 +200,15 @@ impl Settings {
     }
 
     pub fn repair_selection(&mut self) {
+        self.providers.sort_by(|left, right| {
+            descending_label(&left.name, &right.name).then_with(|| left.id.cmp(&right.id))
+        });
+        for provider in &mut self.providers {
+            provider.models.sort_by(|left, right| {
+                descending_label(left.display_name(), right.display_name())
+                    .then_with(|| left.name.cmp(&right.name))
+            });
+        }
         let provider = self
             .providers
             .iter()
@@ -210,7 +218,7 @@ impl Settings {
                 provider
                     .models
                     .iter()
-                    .find(|model| Some(&model.id) == self.selection.model.as_ref())
+                    .find(|model| Some(&model.name) == self.selection.model.as_ref())
                     .or_else(|| provider.models.first())
                     .map(|model| (provider, model))
             })
@@ -220,7 +228,7 @@ impl Settings {
                     .find_map(|provider| provider.models.first().map(|model| (provider, model)))
             });
         (self.selection.provider, self.selection.model) = if let Some((provider, model)) = model {
-            (Some(provider.id.clone()), Some(model.id.clone()))
+            (Some(provider.id.clone()), Some(model.name.clone()))
         } else {
             (
                 provider
@@ -268,13 +276,9 @@ impl Settings {
             if !valid_provider(provider) || !providers.insert(&provider.id, &provider.name) {
                 return Err(SettingsError::InvalidField("providers"));
             }
-            let mut models = UniqueNames::default();
             let mut api_names = HashSet::new();
             for model in &provider.models {
-                if !valid_model(model)
-                    || !models.insert(&model.id, model.display_name())
-                    || !api_names.insert(model.name.as_str())
-                {
+                if !valid_model(model) || !api_names.insert(model.name.as_str()) {
                     return Err(SettingsError::InvalidField("models"));
                 }
             }
@@ -386,11 +390,24 @@ impl SettingsStore {
     }
 
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        let _lock = storage::exclusive_lock(&self.directory.join("settings.lock"))?;
+        self.save_locked(settings)
+    }
+
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings, SettingsError> {
+        let _lock = storage::exclusive_lock(&self.directory.join("settings.lock"))?;
+        let mut settings = self.load()?.settings;
+        change(&mut settings);
+        settings.repair_selection();
+        self.save_locked(&settings)?;
+        Ok(settings)
+    }
+
+    fn save_locked(&self, settings: &Settings) -> Result<(), SettingsError> {
         settings.validate()?;
         let mut settings = settings.clone();
         settings.repair_selection();
         let path = self.directory.join(SETTINGS_FILE);
-        let _lock = storage::exclusive_lock(&self.directory.join("settings.lock"))?;
         if let Some(bytes) = storage::optional_read(&path)? {
             if let Some(Value::Object(document)) = parse_document(&bytes) {
                 check_version(
@@ -427,6 +444,13 @@ fn check_version(version: u64) -> Result<(), SettingsError> {
     } else {
         Ok(())
     }
+}
+
+fn descending_label(left: &str, right: &str) -> std::cmp::Ordering {
+    right
+        .to_lowercase()
+        .cmp(&left.to_lowercase())
+        .then_with(|| right.cmp(left))
 }
 
 fn mapping(id: &str, name: &str, value: &str) -> Mapping {
@@ -481,8 +505,7 @@ fn valid_provider(provider: &Provider) -> bool {
 }
 
 pub(crate) fn valid_model(model: &Model) -> bool {
-    valid_id(&model.id)
-        && valid_label(&model.name)
+    valid_label(&model.name)
         && !model.name.chars().any(char::is_whitespace)
         && model.alias.as_deref().is_none_or(valid_label)
 }
