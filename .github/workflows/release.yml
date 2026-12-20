@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Package (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+          - name: macos-arm64
+            os: macos-latest
+          # Build on the oldest supported Ubuntu so the .deb's glibc floor
+          # stays low enough for older distributions.
+          - name: linux-x64
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+
+      - name: Install WiX
+        if: runner.os == 'Windows'
+        run: dotnet tool install --global wix
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      # The pinned toolchain from rust-toolchain.toml is installed automatically
+      # by rustup on first cargo invocation. Fetch dependencies up front because
+      # package-windows.ps1 runs `cargo metadata --offline` before building.
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/package-windows.ps1
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: sh packaging/package-macos.sh
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: sh packaging/package-linux.sh
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-translator-${{ matrix.name }}
+          path: target/packages/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Create GitHub release
+        run: gh release create "$GITHUB_REF_NAME" packages/* --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
