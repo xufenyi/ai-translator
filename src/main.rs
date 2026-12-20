@@ -10,8 +10,8 @@ mod workflow;
 use ai_translator::settings::{Settings, SettingsStore};
 
 use gpui::{
-    App, AppContext as _, KeyBinding, Styled, WindowBounds, WindowDecorations, WindowOptions,
-    actions, px, size,
+    App, AppContext as _, KeyBinding, Styled, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions, actions, px, size,
 };
 use gpui_component::Root;
 
@@ -112,14 +112,22 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(620.), px(380.))),
                 window_decorations: Some(WindowDecorations::Client),
-                titlebar: None,
+                // GPUI enables the AppKit resize frame only with a titlebar.
+                titlebar: cfg!(target_os = "macos").then(|| TitlebarOptions {
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                app_owns_titlebar_drag: cfg!(target_os = "macos"),
                 is_minimizable: false,
                 focus: show_at_startup,
                 show: show_at_startup,
-                app_id: Some("io.aitranslator.desktop".into()),
-                ..Default::default()
+                ..desktop::window_options()
             },
             move |window, cx| {
+                #[cfg(target_os = "macos")]
+                window.set_native_titlebar_visibility(false);
+                #[cfg(target_os = "windows")]
+                desktop::set_window_icon(window);
                 window.set_window_title("AI 翻译器");
                 let view = cx.new(|cx| {
                     translator::TranslatorWindow::new(

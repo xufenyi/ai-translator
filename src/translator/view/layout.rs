@@ -1,4 +1,8 @@
-use gpui::{Context, Focusable, MouseButton, Render, Role, Window, div, prelude::*, px, relative};
+#[cfg(not(target_os = "windows"))]
+use gpui::MouseButton;
+#[cfg(target_os = "windows")]
+use gpui::WindowControlArea;
+use gpui::{Context, Focusable, Render, Role, Window, div, prelude::*, px, relative};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
@@ -30,7 +34,22 @@ impl Render for TranslatorWindow {
         };
         let editing = self.source.focus_handle(cx).is_focused(window)
             || self.output.focus_handle(cx).is_focused(window);
-        div()
+        let content = div();
+        #[cfg(target_os = "macos")]
+        let content =
+            content.on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.titlebar_drag = None;
+                } else if this
+                    .titlebar_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.moved(event.position))
+                    && let Some(drag) = this.titlebar_drag.take()
+                {
+                    drag.start();
+                }
+            }));
+        content
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &HideWindow, window, cx| {
                 if this.open_menu.is_some() || this.composing || this.source.read(cx).is_composing()
@@ -133,6 +152,43 @@ impl Render for TranslatorWindow {
 
 impl TranslatorWindow {
     fn title_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let caption = div()
+            .flex_1()
+            .min_w_0()
+            .self_stretch()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .truncate()
+                    .text_sm()
+                    .font_semibold()
+                    .child("AI 翻译器"),
+            );
+        #[cfg(target_os = "windows")]
+        // Let Windows enter its move loop after GPUI has returned from input dispatch.
+        let caption = caption.window_control_area(WindowControlArea::Drag);
+        #[cfg(target_os = "macos")]
+        let caption = caption
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, _| {
+                    this.titlebar_drag = desktop::TitlebarDrag::begin(event.position, window);
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _, _| this.titlebar_drag = None))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.titlebar_drag = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.titlebar_drag = None),
+            );
+        #[cfg(target_os = "linux")]
+        let caption =
+            caption.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+
         div()
             .flex()
             .items_center()
@@ -151,24 +207,7 @@ impl TranslatorWindow {
                     .tooltip("隐藏主窗口")
                     .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .self_stretch()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_semibold()
-                            .child("AI 翻译器"),
-                    )
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        desktop::start_drag(window)
-                    }),
-            )
+            .child(caption)
             .when(
                 !self.capabilities.read(cx).clipboard || !self.settings.general.watch_clipboard,
                 |view| {

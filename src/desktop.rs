@@ -11,7 +11,7 @@ use std::sync::{
 
 use async_channel::Sender;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use gpui::{OperatingSystem, Window};
+use gpui::{OperatingSystem, Window, WindowOptions};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -19,7 +19,25 @@ use tray_icon::{
 };
 
 pub(crate) use placement::{initial_bounds, recover_window_position};
-pub(crate) use window::{hide, set_top, show, start_drag, supports_acrylic, supports_top};
+#[cfg(target_os = "macos")]
+pub(crate) use window::TitlebarDrag;
+#[cfg(target_os = "windows")]
+pub(crate) use window::set_window_icon;
+pub(crate) use window::{hide, set_top, show, supports_acrylic, supports_top};
+
+pub(crate) fn window_options() -> WindowOptions {
+    WindowOptions {
+        app_id: Some("io.aitranslator.desktop".into()),
+        #[cfg(target_os = "linux")]
+        icon: {
+            static ICON: std::sync::OnceLock<Option<Arc<image::RgbaImage>>> =
+                std::sync::OnceLock::new();
+            ICON.get_or_init(|| load_app_icon(128).ok().map(Arc::new))
+                .clone()
+        },
+        ..Default::default()
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum Command {
@@ -326,13 +344,17 @@ fn build_tray(
 }
 
 fn app_icon() -> Result<Icon, Box<dyn std::error::Error>> {
+    let image = load_app_icon(32)?;
+    let (width, height) = image.dimensions();
+    Ok(Icon::from_rgba(image.into_raw(), width, height)?)
+}
+
+fn load_app_icon(size: u32) -> image::ImageResult<image::RgbaImage> {
     let source = image::load_from_memory_with_format(
         include_bytes!("../assets/icon.png"),
         image::ImageFormat::Png,
     )?;
-    let image = source
-        .resize(32, 32, image::imageops::FilterType::Lanczos3)
-        .into_rgba8();
-    let (width, height) = image.dimensions();
-    Ok(Icon::from_rgba(image.into_raw(), width, height)?)
+    Ok(source
+        .resize(size, size, image::imageops::FilterType::Lanczos3)
+        .into_rgba8())
 }

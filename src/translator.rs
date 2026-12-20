@@ -53,6 +53,8 @@ enum Tone {
 pub(crate) struct TranslatorWindow {
     source: Entity<TextareaState>,
     output: Entity<TextareaState>,
+    #[cfg(target_os = "macos")]
+    titlebar_drag: Option<desktop::TitlebarDrag>,
     desktop: Desktop,
     commands: async_channel::Sender<Command>,
     capabilities: Entity<desktop::Capabilities>,
@@ -202,6 +204,8 @@ impl TranslatorWindow {
         let mut view = Self {
             source,
             output,
+            #[cfg(target_os = "macos")]
+            titlebar_drag: None,
             desktop,
             commands: sender,
             capabilities,

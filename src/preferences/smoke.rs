@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use ai_translator::{
     diagnostics::LOG_FILE,
+    prompt::DEFAULT_TEMPLATE,
     secrets::SecretStore,
     settings::{Mapping, Model, SETTINGS_FILE},
 };
@@ -14,7 +15,7 @@ use gpui_kit_assets::IconName;
 use crate::shortcuts::Kind;
 
 use super::{
-    Page, Preferences,
+    Page, Preferences, SAVE_DELAY,
     forms::{Editor, MappingKind},
 };
 
@@ -153,17 +154,7 @@ impl Preferences {
                 entity
                     .update(cx, |view, cx| {
                         view.prompt
-                            .update(cx, |input, cx| input.set_value("无效模板", window, cx));
-                        view.save_prompt(cx);
-                        assert!(view.status.as_ref().is_some_and(|(error, _)| *error));
-                        let template = format!(
-                            "{}\n保持术语一致。",
-                            ai_translator::prompt::DEFAULT_TEMPLATE
-                        );
-                        view.prompt
-                            .update(cx, |input, cx| input.set_value(template, window, cx));
-                        view.save_prompt(cx);
-                        assert!(view.settings.prompt_template.ends_with("保持术语一致。"));
+                            .update(cx, |input, cx| input.replace_all("无效模板", window, cx));
                         view.mapping_form(MappingKind::Addition, window, cx);
                         let Some(Editor::Mapping { name, value, .. }) = &view.editor else {
                             panic!("mapping form")
@@ -202,6 +193,61 @@ impl Preferences {
                                 .shortcuts
                                 .show_window
                                 .is_none()
+                        );
+                    })
+                    .expect("settings view");
+            })
+            .expect("settings window");
+
+            cx.background_executor()
+                .timer(SAVE_DELAY + Duration::from_millis(100))
+                .await;
+            cx.update(|window, cx| {
+                entity
+                    .update(cx, |view, cx| {
+                        assert!(view.prompt_error.is_some());
+                        assert_eq!(
+                            view.store.load().unwrap().settings.prompt_template,
+                            DEFAULT_TEMPLATE
+                        );
+                        view.prompt.update(cx, |input, cx| {
+                            input.replace_all(
+                                format!("{DEFAULT_TEMPLATE}\n阶段性修改。"),
+                                window,
+                                cx,
+                            );
+                            input.replace_all(
+                                format!("{DEFAULT_TEMPLATE}\n保持术语一致。"),
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .expect("settings view");
+            })
+            .expect("settings window");
+            cx.update(|_, cx| {
+                entity
+                    .update(cx, |view, _| {
+                        assert!(view.prompt_pending.is_some());
+                        assert_eq!(
+                            view.store.load().unwrap().settings.prompt_template,
+                            DEFAULT_TEMPLATE
+                        );
+                    })
+                    .expect("settings view");
+            })
+            .expect("settings window");
+            cx.background_executor()
+                .timer(SAVE_DELAY + Duration::from_millis(100))
+                .await;
+            cx.update(|_, cx| {
+                entity
+                    .update(cx, |view, _| {
+                        assert!(view.prompt_error.is_none());
+                        assert_eq!(
+                            view.store.load().unwrap().settings.prompt_template,
+                            format!("{DEFAULT_TEMPLATE}\n保持术语一致。")
                         );
                     })
                     .expect("settings view");
@@ -308,7 +354,27 @@ impl Preferences {
                     .expect("settings view");
                 assert_list_scroll(&list, &page, window, cx);
                 entity
-                    .update(cx, |view, cx| view.change_page(Page::Models, window, cx))
+                    .update(cx, |view, cx| {
+                        view.prompt.update(cx, |input, cx| {
+                            input.replace_all(
+                                format!("{DEFAULT_TEMPLATE}\n请保持术语一致。"),
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .expect("settings view");
+            })
+            .expect("settings window");
+            cx.update(|window, cx| {
+                entity
+                    .update(cx, |view, cx| {
+                        view.change_page(Page::Models, window, cx);
+                        assert_eq!(
+                            view.store.load().unwrap().settings.prompt_template,
+                            format!("{DEFAULT_TEMPLATE}\n请保持术语一致。")
+                        );
+                    })
                     .expect("settings view");
             })
             .expect("settings window");

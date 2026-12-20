@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use ai_translator::settings::{EditError, Mapping};
 use gpui::{
     AppContext, Context, Div, ElementId, Entity, Pixels, Role, ScrollHandle, Stateful, Task,
@@ -13,11 +11,9 @@ use gpui_component::{
 };
 
 use super::{
-    Preferences,
+    Preferences, SAVE_DELAY,
     forms::{Delete, MappingKind},
 };
-
-const SAVE_DELAY: Duration = Duration::from_millis(350);
 
 pub(super) type MappingKey = (MappingKind, String);
 

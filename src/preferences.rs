@@ -4,7 +4,7 @@ mod mappings;
 mod pages;
 mod smoke;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use ai_translator::{
     autostart, diagnostics,
@@ -13,12 +13,12 @@ use ai_translator::{
 use async_channel::Sender;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InputPreference, Render, Role, ScrollHandle,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
-    input::{InputState, TextareaState},
+    input::{InputEvent, InputState, TextareaState},
 };
 
 use crate::{
@@ -29,6 +29,8 @@ use crate::{
 
 use forms::Editor;
 use mappings::{MappingDraft, MappingKey};
+
+const SAVE_DELAY: Duration = Duration::from_millis(350);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Page {
@@ -54,6 +56,9 @@ pub(crate) struct Preferences {
     idle: Entity<InputState>,
     countdown: Entity<InputState>,
     prompt: Entity<TextareaState>,
+    prompt_saved: String,
+    prompt_pending: Option<Task<()>>,
+    prompt_error: Option<String>,
     typography: appearance::Typography,
     page_scroll: ScrollHandle,
     providers_scroll: ScrollHandle,
@@ -86,9 +91,19 @@ impl Preferences {
         };
         let idle = number_input(window, cx, settings.general.idle_seconds);
         let countdown = number_input(window, cx, settings.general.countdown_seconds);
-        let prompt = cx.new(|cx| {
-            TextareaState::new(window, cx).default_value(settings.prompt_template.clone())
-        });
+        let prompt_saved = settings.prompt_template.clone();
+        let prompt =
+            cx.new(|cx| TextareaState::new(window, cx).default_value(prompt_saved.clone()));
+        cx.subscribe_in(
+            &prompt,
+            window,
+            |view, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.queue_prompt_edit(window, cx);
+                }
+            },
+        )
+        .detach();
         let typography = appearance::Typography::new(&settings.appearance, window, cx);
         cx.observe_in(&capabilities, window, |_, _, _, cx| cx.notify())
             .detach();
@@ -105,7 +120,7 @@ impl Preferences {
         let entity = cx.weak_entity();
         let closing = entity.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = closing.update(cx, |view, cx| view.flush_mapping_edits(cx));
+            let _ = closing.update(cx, |view, cx| view.flush_prompt_edits(cx));
             true
         });
         let window_id = window.window_handle().window_id();
@@ -158,6 +173,9 @@ impl Preferences {
             idle,
             countdown,
             prompt,
+            prompt_saved,
+            prompt_pending: None,
+            prompt_error: None,
             typography,
             page_scroll: ScrollHandle::new(),
             providers_scroll: ScrollHandle::new(),
@@ -302,7 +320,7 @@ impl Preferences {
             return;
         }
         if self.page == Page::Prompts {
-            self.flush_mapping_edits(cx);
+            self.flush_prompt_edits(cx);
         }
         if page == Page::Prompts {
             self.prepare_mapping_editors(window, cx);
@@ -320,7 +338,7 @@ impl Preferences {
             self.focus.focus(window, cx);
             cx.notify();
         } else {
-            self.flush_mapping_edits(cx);
+            self.flush_prompt_edits(cx);
             window.remove_window();
         }
     }

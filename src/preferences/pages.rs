@@ -1,8 +1,8 @@
 use ai_translator::{
     prompt::{DEFAULT_TEMPLATE, PromptTemplate},
-    settings::Shortcuts,
+    settings::{EditError, Shortcuts},
 };
-use gpui::{Context, Keystroke, div, prelude::*, px};
+use gpui::{Context, Keystroke, Role, Window, div, prelude::*, px};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::{
-    Preferences,
+    Preferences, SAVE_DELAY,
     forms::{Delete, MappingKind},
     mappings::scroll_list,
 };
@@ -551,6 +551,7 @@ impl Preferences {
     }
 
     pub(super) fn prompts_page(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         div()
             .flex()
             .flex_col()
@@ -569,24 +570,39 @@ impl Preferences {
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap_2()
-                            .child(
-                                Button::new("save-template")
-                                    .primary()
-                                    .small()
-                                    .label("保存提示词")
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_prompt(cx))),
-                            )
                             .child(
                                 Button::new("default-template")
                                     .small()
                                     .label("载入默认模板")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.prompt.update(cx, |input, cx| {
-                                            input.set_value(DEFAULT_TEMPLATE, window, cx)
+                                            input.replace_all(DEFAULT_TEMPLATE, window, cx)
                                         });
-                                        this.status = None;
-                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("prompt-autosave-status")
+                                    .text_xs()
+                                    .role(if self.prompt_error.is_some() {
+                                        Role::Alert
+                                    } else {
+                                        Role::Status
+                                    })
+                                    .text_color(if self.prompt_error.is_some() {
+                                        theme.danger
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(self.prompt_error.clone().unwrap_or_else(|| {
+                                        if self.prompt_pending.is_some() {
+                                            "等待保存…"
+                                        } else {
+                                            "自动保存"
+                                        }
+                                        .into()
                                     })),
                             ),
                     ),
@@ -595,15 +611,66 @@ impl Preferences {
             .child(self.mapping_panel(MappingKind::Addition, cx))
     }
 
-    pub(super) fn save_prompt(&mut self, cx: &mut Context<Self>) {
-        let value = self.prompt.read(cx).value();
-        if let Err(error) = PromptTemplate::parse(&value) {
-            self.error(error.to_string(), cx);
-            return;
+    pub(super) fn queue_prompt_edit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.prompt_error = None;
+        self.prompt_pending = Some(cx.spawn_in(window, async move |entity, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = cx.update(|window, cx| {
+                entity.update(cx, |view, cx| {
+                    if view.prompt.read(cx).is_composing() {
+                        view.queue_prompt_edit(window, cx);
+                    } else {
+                        view.save_prompt(cx);
+                    }
+                })
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn flush_prompt_edits(&mut self, cx: &mut Context<Self>) {
+        if self.prompt_pending.is_some() && !self.prompt.read(cx).is_composing() {
+            self.save_prompt(cx);
         }
-        let mut settings = self.settings.clone();
-        settings.prompt_template = value.to_string();
-        self.apply(settings, None, cx);
+        self.flush_mapping_edits(cx);
+    }
+
+    fn save_prompt(&mut self, cx: &mut Context<Self>) {
+        self.prompt_pending.take();
+        let value = self.prompt.read(cx).value();
+        self.prompt_error = if value.as_ref() == self.prompt_saved {
+            None
+        } else if let Err(error) = PromptTemplate::parse(&value) {
+            Some(error.to_string())
+        } else {
+            match self.store.edit_current(|settings| {
+                if settings.prompt_template != self.prompt_saved {
+                    return Err(EditError::Conflict);
+                }
+                settings.prompt_template = value.to_string();
+                Ok(())
+            }) {
+                Ok(settings) => {
+                    self.prompt_saved.clone_from(&settings.prompt_template);
+                    self.settings = settings;
+                    self.repair_lists();
+                    let _ = self.commands.try_send(Command::ReloadSettings);
+                    None
+                }
+                Err(error) => {
+                    if matches!(error, EditError::Conflict)
+                        && let Ok(loaded) = self.store.load()
+                    {
+                        self.prompt_saved
+                            .clone_from(&loaded.settings.prompt_template);
+                        self.settings = loaded.settings;
+                        self.repair_lists();
+                    }
+                    Some(error.to_string())
+                }
+            }
+        };
+        cx.notify();
     }
 }
 

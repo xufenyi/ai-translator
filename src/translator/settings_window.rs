@@ -59,10 +59,11 @@ impl TranslatorWindow {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(590.), px(460.))),
-                app_id: Some("io.aitranslator.desktop".into()),
-                ..Default::default()
+                ..desktop::window_options()
             },
             move |window, cx| {
+                #[cfg(target_os = "windows")]
+                desktop::set_window_icon(window);
                 window.set_window_title("AI 翻译器设置");
                 let view = cx.new(|cx| {
                     Preferences::new(
