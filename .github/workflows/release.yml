@@ -38,9 +38,12 @@ jobs:
           sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
 
+      # Pin WiX to 6.x as required by docs/development.md. WiX v7 refuses to
+      # build unless the OSMF EULA is explicitly accepted (-acceptEula wix7);
+      # v6 has no such gate. Keep this pinned to avoid surprise major upgrades.
       - name: Install WiX
         if: runner.os == 'Windows'
-        run: dotnet tool install --global wix
+        run: dotnet tool install --global wix --version 6.0.2
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
