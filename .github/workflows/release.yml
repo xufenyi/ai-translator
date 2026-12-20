@@ -71,7 +71,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ai-translator-${{ matrix.name }}
-          path: target/packages/*
+          path: |
+            target/packages/*
+            !target/packages/*.wixpdb
           if-no-files-found: error
 
   release:
